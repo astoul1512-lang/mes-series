@@ -202,9 +202,47 @@ async function loadDB(){
   dirty = true;
 }
 
+/* FLUIDITE-A (05/12/2026) — LE COMPTEUR DE VERSION DE LA BIBLIOTHÈQUE.
+
+   `signatureGouts()` (app-11) parcourt les 10 500 épisodes et les 581 films
+   pour rendre un entier. Elle était appelée À CHAQUE RENDU, sur n'importe quel
+   écran, par la pastille du duel — et deux fois sur Découvrir. Mesuré par la
+   sonde : 1 appel par rendu sur « À suivre » et « Mon profil », 2 sur
+   Découvrir, pour un travail qui ne change que quand la bibliothèque change.
+
+   Le mémo de la pastille (app-16) était déjà indexé SUR CETTE SIGNATURE :
+   calculer la clé du cache coûtait donc tout ce que le cache devait éviter.
+   Il fallait une clé qui ne coûte rien, et c'est ce compteur.
+
+   ON NE REMPLACE PAS LA SIGNATURE PAR LE COMPTEUR : le hachage reste un
+   hachage, et `veilleBiblio` continue de comparer des hachages pour savoir si
+   le profil a VRAIMENT bougé — un compteur dirait « quelque chose a été
+   écrit », ce qui n'est pas la même question et ferait recomposer la vitrine
+   pour un épisode coché au milieu d'une série déjà suivie, précisément ce que
+   le commentaire de `signatureGouts` refuse. Le compteur ne sert qu'à savoir
+   s'il faut RECALCULER le hachage.
+
+   DEUX POINTS D'APPEL, ET LE SECOND N'EST PAS DÉCORATIF. `saveDB()` couvre
+   tous les gestes locaux. Mais une synchro qui rapporte une série d'un autre
+   appareil passe par `mergeRemote` puis `writeNow()` — JAMAIS par `saveDB()`.
+   Sans la seconde incrémentation, la pastille serait restée sur son compte
+   d'avant jusqu'au prochain geste local, là où le recalcul systématique la
+   mettait à jour tout de suite. On aurait gagné des millisecondes en perdant
+   une exactitude.
+
+   (Au passage, ce chemin révèle un défaut ANTÉRIEUR à ce lot, qui n'est pas
+   corrigé ici parce qu'il changerait un comportement : `veilleBiblio` n'étant
+   appelée que depuis `saveDB`, elle ne tourne pas après une synchro — et le
+   commentaire de tête de `veilleBiblio` affirme le contraire. Le cache des
+   suggestions n'est donc pas marqué périmé quand les données viennent d'un
+   autre appareil. Signalé dans la PR.) */
+let versionBiblio = 0;
+function bibliARemue(){ versionBiblio++; }
+
 let saveTimer = null, veilleTimer = null, retoursTimer = null, dirty = false;
 function saveDB(){
   dirty = true;
+  bibliARemue();
   if(typeof scheduleSync === 'function') scheduleSync();
   /* La bibliothèque vient peut-être de bouger : la vitrine doit suivre. Ici
      plutôt qu'aux dix endroits qui cochent, ajoutent ou synchronisent.
@@ -1807,6 +1845,11 @@ async function syncNow(silent){
        TROIS TENTATIVES, pas plus : au-delà, ce n'est plus une course, c'est un
        problème. On replanifie et on laisse la main. */
     const fusionAChange = await echangerAvecServeur(3);
+    /* La fusion a rapporté des données d'un autre appareil : la bibliothèque a
+       bougé sans passer par `saveDB`, donc sans incrémenter le compteur. Voir
+       le pavé de `bibliARemue` — c'est le second point d'appel, et il porte
+       l'exactitude de la pastille du duel après une synchro. */
+    if(fusionAChange) bibliARemue();
     const avaitUnEchec = 'syncDernierEchec' in db;
     db.syncedAt = Date.now(); syncState = 'ok'; syncError = '';
     delete db.syncDernierEchec;

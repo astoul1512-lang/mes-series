@@ -1101,7 +1101,51 @@ function oublierSuggestions(){
    le profil n'a pas bougé, la sélection n'a aucune raison de bouger, et un
    recalcul coûte une douzaine de requêtes. Choix d'Adrien.
 --------------------------------------------------------------------------- */
+/* FLUIDITE-A (05/12/2026) — ELLE NE SE RECALCULE PLUS À CHAQUE RENDU.
+
+   Le travail ci-dessous — 10 500 épisodes, 581 films, les avis, le podium —
+   était refait à CHAQUE `render()`, sur n'importe quel écran : `renderNav()`
+   pose la pastille du duel, qui appelle `compteDuelPastille`, qui appelle ceci.
+   Et `renderNav()` tourne APRÈS `corpsDeVue`, donc hors du mémo de rendu
+   (`entrerRendu`/`sortirRendu` n'encadrent que `corpsDeVueBrut`) : le `memo()`
+   de `progress` ne jouait pas, les épisodes étaient réellement reparcourus.
+   Sur Découvrir, `compoSignatureIA` la rappelait — deux passes complètes, ce
+   que la sonde confirme au chiffre près.
+
+   Le mémo est posé ICI et non chez les trois appelants, pour la raison qui vaut
+   partout dans ce dépôt : une seule définition, sinon elles divergent.
+
+   MESURÉ, parce que l'audit l'estimait à « ~56 ms d'iPhone » et qu'un chiffre
+   estimé ne décide de rien : 14,7 ms par appel (médiane, CPU bridé ×4, base de
+   3,68 Mo). Sur Découvrir, deux appels, donc ~29 ms par rendu.
+
+   LE MÉMO EST CELUI DU RENDU, PAS UN CACHE À TRAVERS LES RENDUS, et ce choix
+   est le résultat d'un essai raté qu'il vaut mieux raconter que répéter.
+   L'audit proposait de mémoïser sur un compteur de version incrémenté dans
+   `saveDB`. Essayé : le test D-9 est devenu rouge — la pastille annonçait 12
+   là où elle devait annoncer 0. Le test pose le podium directement dans `db`,
+   sans passer par `saveDB`, donc sans incrémenter le compteur.
+
+   On pourrait plaider que ce raccourci n'existe pas dans l'app : tout
+   changement de podium passe par `terminerDuel` → `apresAvis()` → `saveDB`,
+   vérifié. Mais la règle du dépôt demande, quand un décor raccourcit un geste,
+   d'écrire POURQUOI le raccourci est sans conséquence — et ici on ne peut pas :
+   la conséquence est précisément qu'un cache à travers les rendus repose sur
+   une convention que rien ne contrôle. Quatorze millisecondes ne valent pas
+   une pastille qui peut mentir.
+
+   `memo()` (app-02) n'a aucun de ces défauts : il est vidé à la fin de chaque
+   rendu, et il est TRANSPARENT en dehors — hors rendu, il appelle simplement le
+   calcul. `veilleBiblio`, qui tourne 800 ms après la sauvegarde et doit voir
+   l'état frais, continue donc de le voir. Le gain est plus petit que celui que
+   l'audit visait : il n'y a plus qu'un seul parcours par rendu au lieu de deux
+   sur Découvrir, et les autres écrans en gardent un. C'est le gain qu'on peut
+   prendre sans rien risquer. */
 function signatureGouts(){
+  return memo('siggouts', calculerSignatureGouts);
+}
+
+function calculerSignatureGouts(){
   let h = 0;
   const mel = n => { h = (h * 31 + (n|0)) | 0; };
   Object.keys(db.shows || {}).forEach(id=>{
@@ -4024,7 +4068,30 @@ let duel = Object.assign({}, DUEL_VIDE);
    Les graines de la grille d'amorçage en font partie : ce sont des titres
    déclarés aimés, et sans elles quelqu'un qui vient de s'inscrire n'aurait
    jamais assez de matière pour jouer. */
+/* FLUIDITE-A (05/12/2026) — ENVELOPPÉE DANS LE MÉMO DE RENDU.
+
+   Trois appelants la rappellent dans le même rendu : `famillesDuel` (une fois
+   par famille jouable), `bandeauDuelJour` et `carteProfilPauvre`. La sonde
+   relève 7 appels pour un rendu de Mon profil et 4 pour un rendu de Découvrir,
+   chacun parcourant tous les titres vus de la famille.
+
+   `memo()` existait déjà pour exactement ça (app-02) et c'est le mécanisme
+   qu'emploient `progress`, `isFinished` et `statutSerie`. Il est actif pendant
+   un rendu et transparent en dehors : hors rendu, `memo` appelle simplement le
+   calcul. Un appel depuis `ouvrirDuel` ou `tirerPaire` — donc depuis un geste,
+   hors rendu — continue donc de voir l'état frais, ce qui est exactement ce
+   qu'il faut : une paire se tire sur la bibliothèque du moment.
+
+   LA CLÉ PORTE LA FAMILLE, sans quoi la liste des films servirait pour les
+   séries. `famille` peut être indéfinie (tous les titres) : `String()` en fait
+   une clé stable plutôt que de laisser `'ted' + undefined` se confondre avec
+   une famille qui s'appellerait « undefined ». */
 function titresEligiblesDuel(famille){
+  return memo('ted:' + String(famille == null ? '' : famille),
+              () => calculerTitresEligiblesDuel(famille));
+}
+
+function calculerTitresEligiblesDuel(famille){
   const pasVus = (db.gouts && db.gouts.pasVus) || [];
   const recuse = c => pasVus.indexOf(c) >= 0;
   const out = [], deja = {};

@@ -169,6 +169,44 @@ function ecrireCacheIA(o){
   try{ localStorage.setItem(IA_CLE, JSON.stringify(o)); }catch(e){ /* plein : tant pis */ }
 }
 
+/* FLUIDITE-A (05/12/2026) — LA LECTURE DU CHEMIN CHAUD, SANS REPARSER.
+
+   `lireCacheIA()` fait un `JSON.parse(localStorage.getItem(...))` à chaque
+   appel. Relevé par la sonde sur un rendu de Découvrir, IA allumée :
+   TRENTE-TROIS appels pour un seul rendu — une fois par rangée dans
+   `ordreIARangee` et une fois dans `intituleIA`, soit treize rangées chacune,
+   plus une poignée d'autres.
+
+   ON NE MÉMOÏSE PAS `lireCacheIA`, ET C'EST LE POINT IMPORTANT. Le motif
+   courant de ce fichier est `const o = lireCacheIA(); o.quelquechose = …;
+   ecrireCacheIA(o)` — vingt-huit sites d'appel. Lui faire rendre un objet
+   PARTAGÉ, c'est permettre qu'un seul appelant qui mute sans écrire empoisonne
+   silencieusement tous les lecteurs suivants. Le gain ne vaut pas ce risque-là.
+
+   On ajoute donc une seconde porte, en LECTURE SEULE, et on ne la donne qu'aux
+   trois lecteurs du chemin chaud. `lireCacheIA` garde exactement son
+   comportement : un objet neuf, à soi, qu'on peut muter tranquillement. Ce qui
+   est rendu ici ne doit JAMAIS être muté — d'où le nom, qui dit « une vue » et
+   pas « le cache ».
+
+   ELLE S'INVALIDE TOUTE SEULE, et c'est ce qui la rend sûre. Premier état de ce
+   correctif : `ecrireCacheIA` remettait la vue à zéro. Ça marchait, mais ça
+   demandait que tout point d'écriture passe par là pour toujours — une dette
+   posée sur le dos du prochain. La clé est donc le TEXTE BRUT : on relit la
+   chaîne (ce qui ne coûte rien, c'est le `JSON.parse` qui coûte) et on ne
+   reparse que si elle a changé. Aucune invalidation à tenir à jour, et une
+   écriture venue d'un autre onglet est vue elle aussi — ce que la version par
+   drapeau n'aurait pas fait. */
+let vueCacheIA = null, vueCacheIABrut = null;
+function lireCacheIAVue(){
+  let brut = null;
+  try{ brut = localStorage.getItem(IA_CLE); }catch(e){ brut = null; }
+  if(vueCacheIA && brut === vueCacheIABrut) return vueCacheIA;
+  vueCacheIA = lireCacheIA();
+  vueCacheIABrut = brut;
+  return vueCacheIA;
+}
+
 /* Éteindre un interrupteur efface SA moitié du cache, pas celle de l'autre
    écran : les deux IA s'éteignent séparément (SPEC-05 §6). */
 function oublierCacheIA(quoi){
@@ -613,7 +651,8 @@ async function pitchHeroIA(k, hum, x){
 
 function intituleIA(cle, defaut){
   if(!iaActive('decouvrir')) return defaut;
-  const o = lireCacheIA();
+  /* Lecture seule, appelée une fois par rangée : voir `lireCacheIAVue`. */
+  const o = lireCacheIAVue();
   if(o.jour !== todayISO() || !o.titres) return defaut;
   const v = o.titres[cle];
   return (typeof v === 'string' && v) ? v : defaut;
@@ -731,7 +770,8 @@ function ordreIARangee(cle, liste){
   if(cle === IA_RANGEE_INTOUCHABLE) return liste;
   if(!Array.isArray(liste) || liste.length < 2) return liste;
   if(!iaActive('decouvrir')) return liste;
-  const o = lireCacheIA();
+  /* Lecture seule, appelée une fois par rangée : voir `lireCacheIAVue`. */
+  const o = lireCacheIAVue();
   if(o.jour !== todayISO() || !o.ordres) return liste;
   const v = o.ordres[cle];
   if(!v || !Array.isArray(v.ids) || !v.ids.length) return liste;
@@ -1996,7 +2036,8 @@ function compoSignatureIA(){
    refait un `dejaChezMoi` à la main sur un cache qui peut être périmé. */
 function compoIARangees(puce){
   if(!iaActive('decouvrir')) return null;
-  const o = lireCacheIA();
+  /* Lecture seule, appelée à chaque rendu de la vitrine : voir `lireCacheIAVue`. */
+  const o = lireCacheIAVue();
   const c = o.compo && o.compo.fams && o.compo.fams[puce || 'tout'];
   if(!c || !Array.isArray(c.rangees) || !c.rangees.length) return null;
   if(c.jour !== todayISO()) return null;      // une composition d'hier ne sert pas

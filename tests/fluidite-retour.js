@@ -127,49 +127,136 @@ async function decor(nav){
     await page.evaluate(async (a) => {
       const [aller, enfant] = a;
       const H = () => document.documentElement.scrollHeight;
+      /* Attendre que la hauteur se STABILISE, et pas seulement qu'elle
+         dépasse l'écran : le contenu arrive par paquets (260 ms de latence par
+         requête), et un geste joué au milieu de ce remplissage ne trouve pas la
+         même page d'un lancement à l'autre. C'est ce qui rendait ce cas
+         intermittent — et un cas intermittent est pire qu'un cas rouge, puisque
+         sa version verte finit par être crue. */
+      const stabiliser = async (limite) => {
+        let h = -1, stable = 0;
+        const t0 = Date.now();
+        while(Date.now() - t0 < limite){
+          await new Promise(r => setTimeout(r, 120));
+          const n = H();
+          stable = (n === h) ? stable + 1 : 0;
+          h = n;
+          if(stable >= 3 && n > innerHeight + 40) return;
+        }
+      };
       eval(aller);
-      const t0 = Date.now();
-      while(H() <= innerHeight + 40 && Date.now() - t0 < 6000)
-        await new Promise(r => setTimeout(r, 100));
-      await new Promise(r => setTimeout(r, 400));
+      await stabiliser(8000);
       window.__cible = Math.max(0, Math.floor((H() - innerHeight) * 0.55));
       window.scrollTo(0, window.__cible);
       await new Promise(r => setTimeout(r, 150));
       eval(enfant);
-      await new Promise(r => setTimeout(r, 600));
+      await stabiliser(8000);
     }, [aller, enfant]);
 
-    const pas = async (x) => {
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x, y: 420 }] });
-      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
-    };
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 4, y: 420 }] });
-    await pas(90);
-    await pas(190);
-
-    const pendant = await page.evaluate(() => {
-      const c = document.querySelector('.souscran');
-      return { existe: !!c, y: c ? Math.round(c.scrollTop) : null,
-               hauteur: c ? c.scrollHeight : null, cible: window.__cible };
+    /* LE DOIGT NE DOIT PAS PARTIR D'UN RAIL, et ce n'est pas un détail de
+       confort : le constat C4.2 désarme VOLONTAIREMENT le balayage quand il
+       commence sur un rail horizontal (`.rangee`, `.cast`, `.filmrow`…), parce
+       que tous ont `padding-left: 16px` et que leur premier élément commence
+       dans la zone d'armement. Un doigt posé à l'aveugle tombait donc parfois
+       sur le rail des interprètes d'une fiche, le geste ne partait pas, et le
+       cas devenait INTERMITTENT — ce qui est pire qu'un cas rouge, puisqu'on
+       finit par le croire quand il passe. On demande donc à la page où poser
+       le doigt. */
+    const yDepart = await page.evaluate(() => {
+      const RAILS = '.rangee, .cast, .rattrap, .filmrow, .chips, .souschips, .seasonpill, .aborow, .carr';
+      for(const y of [420, 300, 540, 220, 660, 160]){
+        const el = document.elementFromPoint(20, y);
+        if(el && !el.closest(RAILS)) return y;
+      }
+      return 420;
     });
 
+    /* LE GESTE DOIT ÊTRE RAPIDE, ET C'EST L'APP QUI L'EXIGE :
+
+           const part = (dx > SEUIL || vite) && dy < 45 && Date.now()-t0 < 900;
+
+       Neuf cents millisecondes entre le `touchstart` et le `touchend`, sinon le
+       balayage N'ABOUTIT PAS — ce qui est juste, un doigt qui traîne une
+       seconde sur l'écran ne demande pas un retour.
+
+       C'est ce budget qui rendait ce cas intermittent, et le coupable était
+       mon doigt, pas l'app. Chaque pas attendait deux `requestAnimationFrame`
+       pour « laisser peindre » : à CPU bridé ×4, deux images coûtent plus de
+       cent millisecondes, et trois pas dépassaient les 900 ms une fois sur
+       deux. On a cherché le défaut partout — point de départ sur un rail,
+       hauteur pas stabilisée, écran enfant mal choisi — avant de lire la règle.
+
+       LES ATTENTES SONT DONC RETIRÉES, et rien n'est perdu : `couche.scrollTop`
+       est posé par `preparer()`, de façon SYNCHRONE, au premier `suivre()`.
+       On n'a jamais eu besoin d'une image peinte pour le lire — seulement que
+       la couche existe. */
+    /* LE RELEVÉ SORT DU CHEMIN CRITIQUE, et c'est la dernière chose qui rendait
+       ce cas intermittent. Lire `couche.scrollTop` par un `page.evaluate` au
+       milieu du geste coûte un aller-retour CDP ; posé entre deux pas, il
+       poussait le geste de Mon profil à 918–1 181 ms, donc au-delà des 900 ms
+       que l'app accorde. Le geste échouait, et on accusait le correctif.
+
+       (Au passage, ce chiffre dit quelque chose : `preparer()` construit la
+       couche en appelant `htmlDeLaVue(dest)`, donc les 581 cartes de Mon profil
+       EN ENTIER, de façon synchrone, pendant le geste. C'est le même coût que
+       le point A8 attaque, et il se paye ici sous le doigt.)
+
+       On installe donc un observateur AVANT le geste : il note la position de la
+       couche dès son insertion, dans la page, sans aucun aller-retour. Le
+       `scrollTop` est posé juste après l'insertion et un `MutationObserver`
+       rapporte au microtask suivant — il voit donc la valeur définitive. */
+    await page.evaluate(() => {
+      window.__couche = null;
+      const obs = new MutationObserver(() => {
+        const c = document.querySelector('.souscran');
+        if(c && !window.__couche){
+          window.__couche = { existe: true, y: Math.round(c.scrollTop),
+                              hauteur: c.scrollHeight, cible: window.__cible };
+          obs.disconnect();
+        }
+      });
+      obs.observe(document.body, { childList: true });
+      window.__obsCouche = obs;
+    });
+
+    const tGeste = Date.now();
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 4, y: yDepart }] });
+    const pas = x => cdp.send('Input.dispatchTouchEvent',
+                              { type: 'touchMove', touchPoints: [{ x: x, y: yDepart }] });
+    await pas(90);
+    await pas(200);
     await pas(340);
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    const dureeGeste = Date.now() - tGeste;
+
+    const pendant = await page.evaluate(() => {
+      if(window.__obsCouche) window.__obsCouche.disconnect();
+      return window.__couche || { existe: false, y: null, hauteur: null, cible: window.__cible };
+    });
     await page.evaluate(() => new Promise(r => setTimeout(r, 1200)));
 
     const apres = await page.evaluate(() => ({
       vue: typeof view !== 'undefined' ? view : '?', y: Math.round(window.scrollY)
     }));
-    return { pendant: pendant, apres: apres,
+    return { pendant: pendant, apres: apres, duree: dureeGeste, yDepart: yDepart,
              saut: pendant.existe ? apres.y - pendant.y : null };
   }
 
   /* ---- 1. LE TÉMOIN : retour vers une LISTE. La ligne en cause traite ce
      cas, il doit donc être juste AVANT comme APRÈS. S'il casse, c'est le
      correctif qui a débordé. ---- */
+  /* L'ÉCRAN ENFANT EST LE MÊME DANS LES DEUX CAS, et c'est ce qui fait du
+     témoin un témoin. Premier état : le témoin ouvrait une FICHE depuis Mon
+     profil pendant que le cas ouvrait un acteur depuis une série. Deux
+     différences à la fois — la destination ET l'enfant — donc aucune
+     conclusion possible, et un cas intermittent par-dessus (le geste joué
+     depuis l'écran `preview` n'aboutissait qu'une fois sur cinq). Les deux
+     parcours passent maintenant par le même enfant : seule la DESTINATION
+     change, liste ici, fiche là. C'est la seule variable qu'on veut lire. */
   console.log('\ntémoin — balayage vers une liste (Mon profil)');
   {
-    const r = await balayer("go('profile')", "ouvrirTitre(424277, 'movie', 'profile')");
+    const r = await balayer("go('profile')", "go('acteur', { id: 7000 })");
+    console.log('    [geste : ' + r.duree + ' ms, depart y=' + r.yDepart + ', budget app 900 ms]');
     ok(r.pendant.existe, 'le geste part et la couche est peinte');
     ok(r.pendant.cible > 800, 'on avait bien fait défiler (cible : ' + r.pendant.cible + ' px)');
     ok(Math.abs(r.pendant.y - r.pendant.cible) < 24,
@@ -183,6 +270,7 @@ async function decor(nav){
   console.log('\nle cas — balayage vers une fiche longue (One Piece, 1 088 épisodes)');
   {
     const r = await balayer("go('show', { id: 37854 })", "go('acteur', { id: 7000 })");
+    console.log('    [geste : ' + r.duree + ' ms, depart y=' + r.yDepart + ', budget app 900 ms]');
     ok(r.pendant.existe, 'le geste part et la couche est peinte');
     ok(r.pendant.cible > 400, 'on avait bien fait défiler dans la fiche (cible : ' + r.pendant.cible + ' px)');
     /* La couche DOIT pouvoir porter la position : si sa hauteur ne suffisait

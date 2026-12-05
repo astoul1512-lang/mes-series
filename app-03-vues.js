@@ -364,7 +364,45 @@ function ecranPanne(){
   '</div>';
 }
 
+/* FLUIDITE-A (05/12/2026) — UN SEUL MÉMO POUR TOUT LE RENDU, BARRE DU BAS
+   COMPRISE.
+
+   `corpsDeVue` encadrait son travail d'`entrerRendu`/`sortirRendu`, mais
+   `renderNav()` était appelée APRÈS — donc hors de toute passe de mémo. Or la
+   barre pose la pastille du duel, qui appelle `compteDuelPastille` →
+   `signatureGouts` : 14,7 ms mesurées (CPU bridé ×4, base de 3,68 Mo). Et sur
+   Découvrir, `compoSignatureIA` venait de calculer la MÊME valeur à l'intérieur
+   de la passe. Deux parcours complets de la bibliothèque pour un seul nombre,
+   confirmé par le compteur de la sonde : 2 appels par rendu de Découvrir.
+
+   Encadrer ICI, et pas seulement autour de `renderNav`, est ce qui les
+   réunit : deux passes voisines ne partagent rien, puisque `sortirRendu` vide
+   le mémo en retombant à zéro. Avec une seule passe, la barre lit EXACTEMENT
+   les mêmes valeurs que le corps qu'elle accompagne — ce qui est aussi plus
+   juste que l'économie : une pastille calculée sur un état et un écran dessiné
+   sur un autre, c'est une incohérence qui attendait son occasion.
+
+   LE CORPS N'EST NI DÉPLACÉ NI RÉINDENTÉ, et les deux comptent.
+
+   Pas réindenté, pour la raison de `boot()` au constat C5 du 09/08 : le seul
+   changement réel tient dans deux lignes, et réindenter cent-cinquante lignes
+   rendrait le diff illisible pour la relecture, qui est le dernier filet du
+   projet.
+
+   Pas déplacé dans une fonction à part, et ça, c'est un essai raté de ce lot :
+   le corps avait d'abord été sorti dans un `renderCorps()`, ce qui a rendu
+   ROUGE le cas « point 8 » de `test.html`. Il lit `codeDe(render)` pour
+   vérifier qu'une ligne précise vit bien dans le rendu — plusieurs cas du dépôt
+   traitent le SOURCE de cette fonction comme un contrat. Sortir le corps
+   n'aurait pas cassé l'app, mais aurait cassé ce contrat, et la bonne réponse
+   était de ne pas y toucher.
+
+   LE `finally` EST OBLIGATOIRE, et de la même leçon que C5 : une exception
+   laissant `profondeurRendu` au-dessus de zéro, le mémo ne se viderait plus
+   JAMAIS et l'app servirait des valeurs figées jusqu'au rechargement. */
 function render(){
+  entrerRendu();
+  try{
   const app = document.getElementById('app');
   if(porteFermee()){ view = 'account'; params = {}; navDir = 'none'; }
   /* F1 — le classement de « À rattraper » ne vaut que pour le temps où l'on
@@ -520,6 +558,7 @@ function render(){
     }
     else if(!ui.disc.charge && !ui.disc.loading) chargerDecouverte();
   }
+  } finally { sortirRendu(); }
 }
 function renderNav(){
   /* L'onglet Sorties a vécu quelques heures ici, puis Adrien l'a retiré :
@@ -1719,10 +1758,42 @@ function cartesProfil(){
   return h + '<div class="pgrid">'+l.map(cartePf12).join('')+'</div>';
 }
 
-function viewProfile(){
-  /* La recherche prend tout l'écran : rien d'autre n'est peint. */
-  if(pf12.ouvert) return ecranRechPf12();
+/* FLUIDITE-A (05/12/2026) — LES TROIS NOMBRES DE L'EN-TÊTE, CALCULÉS UNE FOIS
+   PAR CHANGEMENT DE BIBLIOTHÈQUE.
 
+   Cette boucle vivait dans `viewProfile` et reparcourait TOUS les épisodes à
+   chaque entrée sur l'écran, pour trois nombres : épisodes vus, minutes
+   passées, séries finies. Relevé par la sonde sur la bibliothèque réelle
+   reconstituée : 486 appels à `allEpisodes` et 2 042 à `progress` pour un seul
+   rendu de Mon profil.
+
+   `allEpisodes` a bien son cache et `isFinished` son `memo()` de rendu — ce
+   n'est donc pas 10 500 lectures de tableau à chaque fois. Mais le PARCOURS,
+   lui, était refait entier : une addition par épisode coché, soit 8 408
+   itérations, plus un `epRuntime` chacune.
+
+   MESURÉ : 21,8 ms par entrée sur l'écran (médiane, CPU bridé ×4).
+
+   LA CLÉ EST `versionBiblio` (app-01), ET C'EST UN CACHE À TRAVERS LES RENDUS —
+   contrairement à `signatureGouts`, qui s'est contentée du mémo de rendu. La
+   différence n'est pas un caprice : `viewProfile` n'est appelée qu'UNE fois par
+   rendu, donc un mémo vidé à chaque rendu n'économiserait rien du tout.
+
+   ON ASSUME DONC LA DÉPENDANCE À LA CONVENTION « toute écriture passe par
+   `saveDB` », et on l'assume parce qu'elle est VÉRIFIÉE ici plutôt que crue :
+   le cas « D-14 » de `test.html` coche un épisode par le vrai geste (`tapEp`),
+   puis relit les trois nombres, et exige qu'ils aient bougé. C'est exactement
+   ce qui manquait au premier essai de ce lot — la même mémoïsation posée sur
+   `signatureGouts` a rendu le test D-9 rouge, et il avait raison.
+
+   Sans compteur, on recalcule : le comportement d'avant le lot, jamais une
+   réponse fausse. */
+let profilChiffresMemo = { v: -1, r: null };
+
+function chiffresDuProfil(){
+  const v = (typeof versionBiblio === 'number') ? versionBiblio : -1;
+  if(v >= 0 && profilChiffresMemo.v === v && profilChiffresMemo.r)
+    return profilChiffresMemo.r;
   let epCount = 0, minutes = 0, doneShows = 0;
   Object.values(db.shows).forEach(s=>{
     allEpisodes(s,true).forEach(ep=>{
@@ -1731,6 +1802,16 @@ function viewProfile(){
     if(isFinished(s)) doneShows++;
   });
   Object.values(db.movies).filter(m=>m.seen).forEach(m=> minutes += (m.runtime||100));
+  const r = { epCount: epCount, minutes: minutes, doneShows: doneShows };
+  profilChiffresMemo = { v: v, r: r };
+  return r;
+}
+
+function viewProfile(){
+  /* La recherche prend tout l'écran : rien d'autre n'est peint. */
+  if(pf12.ouvert) return ecranRechPf12();
+
+  const { epCount, minutes, doneShows } = chiffresDuProfil();
 
 
   /* ---------------------------------------------------------------------

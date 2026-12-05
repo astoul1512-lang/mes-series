@@ -592,7 +592,18 @@ function etendue(xs){
      millisecondes, qui dit si le correctif a marché. */
   {
     const compter = async (ecran) => await page.evaluate(async (ecran) => {
-      const noms = ['signatureGouts', 'lireCacheIA', 'allEpisodes', 'titresEligiblesDuel', 'progress'];
+      /* ON COMPTE LES CALCULS, PAS SEULEMENT LES APPELS — sans quoi un mémo est
+         INVISIBLE. Premier état de ce compteur : il n'enveloppait que
+         `signatureGouts` et `titresEligiblesDuel`, et après les avoir mémoïsées
+         il affichait toujours 2 et 7. C'est juste, et c'est inutile : les
+         appelants appellent toujours autant, c'est le TRAVAIL qui a disparu.
+         Les paires `x` / `calculerX` sont donc comptées toutes les deux : la
+         première dit combien de fois on a demandé, la seconde combien de fois
+         on a payé. L'écart entre les deux EST le correctif. */
+      const noms = ['signatureGouts', 'calculerSignatureGouts',
+                    'titresEligiblesDuel', 'calculerTitresEligiblesDuel',
+                    'chiffresDuProfil',
+                    'lireCacheIA', 'lireCacheIAVue', 'allEpisodes', 'progress'];
       const vrais = {}, n = {};
       noms.forEach(nom => {
         if(typeof window[nom] !== 'function') return;
