@@ -642,7 +642,19 @@ function renderNav(){
   const idx = tabs.findIndex(([id])=> id === cur);
   pip.classList.toggle('cache', idx < 0);
   pip.style.width = (100 / tabs.length) + '%';
-  if(idx >= 0) pip.style.left = (idx * (100 / tabs.length)) + '%';
+  /* FLUIDITE-A (05/12/2026) — LE DÉPLACEMENT PASSE EN `transform`.
+     `left` était animé par le CSS (0,3 s à chaque changement d'onglet) et
+     forçait une mise en page par image. `translateX` ne touche que la
+     composition — même mouvement, même courbe, même durée.
+
+     `idx * 100 %` ET NON `idx * (100 / tabs.length) %` : les deux pourcentages
+     ne se calculent pas sur la même chose. `left` se mesurait sur le PARENT,
+     donc un onglet valait `100/n %` ; `translateX` se mesure sur l'ÉLÉMENT, qui
+     fait justement `100/n %` de large — un onglet vaut donc exactement une
+     largeur de pastille, soit 100 %. C'est la seule traduction juste, et elle
+     ne vaut que parce que la pastille occupe une colonne pleine (voir le pavé
+     de `#navpip` dans app.css). */
+  if(idx >= 0) pip.style.transform = 'translateX(' + (idx * 100) + '%)';
 }
 
 function header(title, opts){

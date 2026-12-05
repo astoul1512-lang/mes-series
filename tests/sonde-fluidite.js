@@ -141,14 +141,17 @@ function etendue(xs){
      donnent la boîte, pas le fichier), le coût de DÉCODAGE est minoré. Les
      deux côtés d'un correctif le sont pareil, donc la comparaison tient ;
      un chiffre absolu de FPS, non. */
+  /* Une vraie image, et pas un octet de moins. Le premier bouchon de ce fichier
+     était un JPEG fabriqué à la main qui NE SE DÉCODAIT PAS : les captures
+     montraient l'icône d'image cassée à la place du hero, et toutes les
+     mesures tournaient donc sur une page sans aucune image décodée. Un PNG
+     2×3 gris, fabriqué et vérifié, coûte le même rien et se décode. */
   const PIXEL = Buffer.from(
-    '/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0a' +
-    'HBwgJC4nICIsKxwcKDcpLDAxNDQ0Hyc5PTgyPDWyMjL/wAALCAABAAEBAREA/8QAFAABAQAAAAAA' +
-    'AAAAAAAAAAAAAAn/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/E' +
-    'ABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJQA/9k=', 'base64');
+    'iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAIAAAA2iEnWAAAAEElEQVR4nGPQ0DEBIgYUCgAh' +
+    'RQMxptxeLgAAAABJRU5ErkJggg==', 'base64');
   await page.route('**://image.tmdb.org/**', r => {
     imagesServies++;
-    return r.fulfill({ status: 200, contentType: 'image/jpeg', body: PIXEL });
+    return r.fulfill({ status: 200, contentType: 'image/png', body: PIXEL });
   });
 
   /* Le relevé du démarrage doit être posé AVANT que le premier script tourne :
@@ -635,9 +638,18 @@ function etendue(xs){
     const suffixe = process.env.ETAT || 'avant';
     for(const [nom, ecran] of [['follow', 'follow'], ['discover', 'discover'],
                                ['profile', 'profile'], ['gouts', 'gouts']]){
+      /* LA POSITION EST FORCÉE APRÈS LE RENDU, PAS AVANT. Premier état : on
+         faisait `go(e); window.scrollTo(0,0)` — mais `go()` RESTAURE la
+         position mémorisée de l'écran, et il le fait après ce `scrollTo`. Les
+         captures de `main` et du lot se retrouvaient donc à deux hauteurs
+         différentes, et leur comparaison ne montrait que ça. Une capture qui ne
+         cadre pas la même chose des deux côtés ne prouve rien. */
       await page.evaluate(async (e) => {
-        go(e); window.scrollTo(0, 0);
-        await new Promise(r => setTimeout(r, 400));
+        if(typeof oublierDefil === 'function') oublierDefil(e);
+        go(e);
+        await new Promise(r => setTimeout(r, 900));
+        window.scrollTo(0, 0);
+        await new Promise(r => setTimeout(r, 500));
       }, ecran);
       const f = path.join(ICI, 'fluidite-' + suffixe + '-' + nom + '.png');
       await page.screenshot({ path: f });

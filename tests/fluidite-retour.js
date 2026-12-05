@@ -72,11 +72,14 @@ function ok(cond, mot){
    contexte TACTILE (sans quoi le balayage ne part jamais). Chacune de ces
    quatre lignes a d'abord manqué, et chaque fois le décor annonçait que tout
    allait bien. */
+/* Une vraie image, et pas un octet de moins. Le premier bouchon de ce fichier
+   était un JPEG fabriqué à la main qui NE SE DÉCODAIT PAS : les captures
+   montraient l'icône d'image cassée à la place du hero, et toutes les
+   mesures tournaient donc sur une page sans aucune image décodée. Un PNG
+   2×3 gris, fabriqué et vérifié, coûte le même rien et se décode. */
 const PIXEL = Buffer.from(
-  '/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0a' +
-  'HBwgJC4nICIsKxwcKDcpLDAxNDQ0Hyc5PTgyPDWyMjL/wAALCAABAAEBAREA/8QAFAABAQAAAAAA' +
-  'AAAAAAAAAAAAAAn/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/E' +
-  'ABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJQA/9k=', 'base64');
+  'iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAIAAAA2iEnWAAAAEElEQVR4nGPQ0DEBIgYUCgAh' +
+  'RQMxptxeLgAAAABJRU5ErkJggg==', 'base64');
 
 async function decor(nav){
   const page = await nav.newPage({
@@ -95,7 +98,7 @@ async function decor(nav){
                        body: JSON.stringify(repondre(u.searchParams.get('path') || '', params)) });
   });
   await page.route('**://image.tmdb.org/**', r =>
-    r.fulfill({ status: 200, contentType: 'image/jpeg', body: PIXEL }));
+    r.fulfill({ status: 200, contentType: 'image/png', body: PIXEL }));
   return page;
 }
 
@@ -123,9 +126,9 @@ async function decor(nav){
   /* Un balayage de retour joué avec de VRAIS événements tactiles, et relevé AU
      MILIEU du mouvement : c'est le seul instant où la couche est à l'écran, et
      c'est ce que l'utilisateur regarde. */
-  async function balayer(aller, enfant){
+  async function balayer(aller, enfant, fraction){
     await page.evaluate(async (a) => {
-      const [aller, enfant] = a;
+      const [aller, enfant, fraction] = a;
       const H = () => document.documentElement.scrollHeight;
       /* Attendre que la hauteur se STABILISE, et pas seulement qu'elle
          dépasse l'écran : le contenu arrive par paquets (260 ms de latence par
@@ -146,12 +149,12 @@ async function decor(nav){
       };
       eval(aller);
       await stabiliser(8000);
-      window.__cible = Math.max(0, Math.floor((H() - innerHeight) * 0.55));
+      window.__cible = Math.max(0, Math.floor((H() - innerHeight) * (fraction || 0.55)));
       window.scrollTo(0, window.__cible);
       await new Promise(r => setTimeout(r, 150));
       eval(enfant);
       await stabiliser(8000);
-    }, [aller, enfant]);
+    }, [aller, enfant, fraction]);
 
     /* LE DOIGT NE DOIT PAS PARTIR D'UN RAIL, et ce n'est pas un détail de
        confort : le constat C4.2 désarme VOLONTAIREMENT le balayage quand il
@@ -282,6 +285,57 @@ async function decor(nav){
        'la couche montre la position mémorisée (montrait ' + r.pendant.y + ', attendu ' + r.pendant.cible + ')');
     ok(Math.abs(r.saut) < 24, 'aucun saut au relâchement (saut : ' + r.saut + ' px)');
     ok(r.apres.vue === 'show', 'on arrive bien sur la fiche (obtenu : ' + r.apres.vue + ')');
+  }
+
+  /* ---- 2 bis. PRÈS DU BAS DE MON PROFIL — le cas que A8 a rendu nécessaire.
+
+     `content-visibility:auto` sur `.pcard` fait annoncer au navigateur une
+     hauteur ESTIMÉE pour les cartes jamais encore peintes. Premier essai du
+     correctif, avec une estimation posée à vue : la page annonçait 9 972 px au
+     lieu de 10 517, soit 545 px de moins. Une position restaurée dans ces
+     545 px derniers aurait été PLAFONNÉE par le navigateur — le correctif de
+     fluidité aurait fabriqué la panne que l'audit prêtait à tort au défilement.
+
+     Et aucun cas ne l'aurait vu : les deux cas ci-dessus restaurent à 55 % de
+     la page, là où une sous-estimation de la hauteur totale ne se remarque pas.
+     C'est le même aveuglement que RETOUR-14 — une suite complète qui
+     n'interroge qu'une zone. On restaure donc à 92 %, et on vérifie EN PLUS que
+     la page fait bien la hauteur qu'elle devrait. ---- */
+  console.log('\nprès du bas — la hauteur estimée du hors-écran ne plafonne rien');
+  {
+    const r = await balayer("go('profile')", "go('acteur', { id: 7000 })", 0.92);
+    console.log('    [geste : ' + r.duree + ' ms, cible ' + r.pendant.cible + ' px]');
+    ok(r.pendant.existe, 'le geste part et la couche est peinte');
+    ok(Math.abs(r.saut) < 24, 'aucun saut au relâchement (saut : ' + r.saut + ' px)');
+    ok(Math.abs(r.apres.y - r.pendant.cible) < 24,
+       'la position du bas de page est retrouvée (obtenu ' + r.apres.y +
+       ', attendu ' + r.pendant.cible + ')');
+
+    /* LA HAUTEUR ELLE-MÊME, mesurée sur une page JAMAIS PARCOURUE : c'est le
+       seul état où l'estimation de `contain-intrinsic-size` est en jeu. Une
+       page déjà parcourue a mémorisé les vraies tailles et dirait toujours
+       vrai — un cas qui ferait défiler avant de mesurer ne prouverait rien. */
+    const h = await page.evaluate(async () => {
+      go('follow'); await new Promise(r => setTimeout(r, 900));
+      oublierDefil('profile');
+      go('profile'); await new Promise(r => setTimeout(r, 1200));
+      const estimee = document.documentElement.scrollHeight;
+      const cartes = document.querySelectorAll('.pcard').length;
+      /* On peint tout une fois, puis on relit : la vraie hauteur. */
+      for(let y = 0; y < estimee; y += 600){
+        window.scrollTo(0, y);
+        await new Promise(r => setTimeout(r, 40));
+      }
+      window.scrollTo(0, 0);
+      await new Promise(r => setTimeout(r, 400));
+      return { estimee: estimee, reelle: document.documentElement.scrollHeight, cartes: cartes };
+    });
+    const ecart = Math.abs(h.reelle - h.estimee);
+    console.log('    [hauteur : estimée ' + h.estimee + ' px, réelle ' + h.reelle +
+                ' px, ' + h.cartes + ' cartes]');
+    ok(ecart <= 120,
+       'la hauteur annoncée avant peinture s\'écarte de ' + ecart +
+       ' px de la vraie (toléré : 120 px, soit moins d\'un demi-écran)');
   }
 
   /* ---- 3. LES DEUX GESTES RACONTENT LA MÊME HISTOIRE. La règle du dépôt est
