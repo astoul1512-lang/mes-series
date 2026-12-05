@@ -211,16 +211,75 @@ function etendue(xs){
     R.mesures.demarrage = { tous: xs.map(x => Math.round(x)), mediane: mediane(xs.slice(1)), etendue: etendue(xs.slice(1)) };
   }
 
+  /* --- 4 bis. LA SAUVEGARDE — `writeNow()`, le passage obligé de A1/A2/A5
+     Les trois points de l'audit qui parlent de stockage attaquent tous la même
+     fonction. On la mesure donc directement, sur la base chargée, plutôt que de
+     déduire son coût d'un démarrage où elle est noyée.
+
+     ET ON RELÈVE SI LE MIROIR `localStorage` ABOUTIT. L'audit suppose « une
+     écriture localStorage synchrone » de 3,65 Mo ; à cette taille, le quota
+     d'une origine est dépassé et l'écriture est REFUSÉE. Ce n'est pas un
+     détail : si elle est refusée, le `JSON.stringify` qui la précède n'a plus
+     qu'un seul usage — nourrir le `JSON.parse` que A2 veut supprimer. */
+  {
+    const xs = [], detail = [];
+    for(let i = 0; i < TOURS; i++){
+      const v = await page.evaluate(async () => {
+        const t0 = performance.now();
+        let leve = null;
+        try{ await writeNow(); }catch(e){ leve = String(e && e.message || e); }
+        const dt = performance.now() - t0;
+        /* Les trois temps séparément, pour savoir lequel on paye. */
+        const t1 = performance.now(); const txt = JSON.stringify(db);
+        const tStringify = performance.now() - t1;
+        const t2 = performance.now(); let okLS = true;
+        try{ localStorage.setItem('__m__', txt); localStorage.removeItem('__m__'); }
+        catch(e){ okLS = false; }
+        const tLS = performance.now() - t2;
+        const t3 = performance.now(); JSON.parse(txt);
+        const tParse = performance.now() - t3;
+        return { total: dt, leve: leve, stringifyMs: tStringify,
+                 localStorageMs: tLS, localStorageAbouti: okLS, parseMs: tParse,
+                 mode: typeof storageMode !== 'undefined' ? storageMode : '?' };
+      });
+      xs.push(v.total); detail.push(v);
+    }
+    const d0 = detail[detail.length - 1];
+    R.mesures.sauvegarde = {
+      totalMs: { tous: xs.map(x => Math.round(x)), mediane: mediane(xs.slice(1)), etendue: etendue(xs.slice(1)) },
+      stringifyMs: mediane(detail.map(d => d.stringifyMs)),
+      localStorageMs: mediane(detail.map(d => d.localStorageMs)),
+      localStorageAbouti: d0.localStorageAbouti,
+      parseMs: mediane(detail.map(d => d.parseMs)),
+      mode: d0.mode, leve: d0.leve
+    };
+  }
+
   /* Un helper d'écran : on mesure jusqu'à la fin de la PEINTURE, pas jusqu'à la
      fin de `go()`. Deux `requestAnimationFrame` encadrent le geste — le second
      ne s'exécute qu'après que le navigateur a mis en page et peint ce que le
      premier a produit. Mesurer `go()` seul raterait tout le coût de mise en
      page, qui est précisément ce que A8 attaque. */
+  /* IL FAUT CALMER L'APP AVANT DE LA CHRONOMÉTRER, sinon on ne mesure pas elle.
+     Premier relevé, sans cette attente : l'entrée sur Découvrir allait de 29 à
+     1 577 ms sur cinq tours — un facteur CINQUANTE. Les chiffres ne disaient
+     rien du correctif, ils disaient que l'app travaille en fond pendant qu'on
+     la mesure : la veille de la bibliothèque à 800 ms, les retours
+     opportunistes à 900 ms, le lot quotidien de rafraîchissement de la v117,
+     les réponses TMDB à 260 ms de latence. On laisse donc retomber le calme,
+     puis on mesure.
+
+     ET ON GARDE LE MINIMUM À CÔTÉ DE LA MÉDIANE. Pour « combien coûte la
+     construction de cet écran », le tour le moins perturbé est l'estimation la
+     plus juste du coût propre ; la médiane, elle, dit ce que ça donne quand
+     l'app vit sa vie. Les deux ensemble se relisent, l'une sans l'autre non. */
   const mesurerEcran = async (geste) => {
     const xs = [];
     for(let i = 0; i < TOURS; i++){
       const v = await page.evaluate(async (src) => {
         go('follow');                                   // on repart toujours du même écran
+        /* Le calme : deux fois le plus long des minuteurs de fond. */
+        await new Promise(r => setTimeout(r, 1800));
         await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
         const t0 = performance.now();
         eval(src);
@@ -229,7 +288,13 @@ function etendue(xs){
       }, geste);
       xs.push(v);
     }
-    return { tous: xs.map(x => Math.round(x * 10) / 10), mediane: mediane(xs.slice(1)), etendue: etendue(xs.slice(1)) };
+    const gardes = xs.slice(1);
+    return {
+      tous: xs.map(x => Math.round(x * 10) / 10),
+      mediane: mediane(gardes),
+      min: gardes.length ? Math.round(Math.min(...gardes) * 10) / 10 : null,
+      etendue: etendue(gardes)
+    };
   };
 
   R.mesures.entreeProfil = await mesurerEcran("go('profile')");
@@ -243,6 +308,7 @@ function etendue(xs){
     for(let i = 0; i < TOURS; i++){
       const v = await page.evaluate(async () => {
         go('show', { id: 37854 });
+        await new Promise(r => setTimeout(r, 1800));     // le calme, même raison qu'au-dessus
         await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
         /* Un épisode à décocher puis recocher : on mesure le même geste à
            chaque tour, sur une saison déjà entièrement vue. */
@@ -256,7 +322,13 @@ function etendue(xs){
       });
       xs.push(v);
     }
-    R.mesures.cocheEpisode = { tous: xs.map(x => Math.round(x * 10) / 10), mediane: mediane(xs.slice(1)), etendue: etendue(xs.slice(1)) };
+    const gardes = xs.slice(1);
+    R.mesures.cocheEpisode = {
+      tous: xs.map(x => Math.round(x * 10) / 10),
+      mediane: mediane(gardes),
+      min: gardes.length ? Math.round(Math.min(...gardes) * 10) / 10 : null,
+      etendue: etendue(gardes)
+    };
   }
 
   /* --- 6. LE RETOUR DEPUIS UNE FICHE — LA MESURE QUI COMPTE
@@ -415,9 +487,11 @@ function etendue(xs){
           coucheExiste: !!c,
           coucheY: c ? Math.round(c.scrollTop) : null,
           coucheHauteur: c ? c.scrollHeight : null,
-          cible: window.__fl.cible
+          cible: window.__fl.cible,
+          vue: typeof view !== 'undefined' ? view : '?'
         };
       });
+      const vueDepart = pendant.vue;
 
       await cdp.send('Input.dispatchTouchEvent', {
         type: 'touchMove', touchPoints: [{ x: 340, y: 420 }]
@@ -431,9 +505,21 @@ function etendue(xs){
         cible: window.__fl.cible
       }));
 
+      /* LE GESTE A-T-IL ABOUTI ? Sans ce contrôle, cette mesure MENT quand le
+         balayage synthétique n'arrive pas au bout : on reste sur l'écran de
+         départ, `scrollY` vaut 0, la couche montrait 0, et le relevé annonce
+         fièrement « saut : 0 px » — c'est-à-dire exactement l'inverse du
+         défaut qu'il est censé voir. Mesuré tel quel contre `main`, qui porte
+         le défaut. Un relevé qui ne peut pas distinguer « tout va bien » de
+         « la mesure n'a pas eu lieu » n'a aucune valeur : on le marque
+         invalide, et `tests/fluidite-retour.js` reste l'autorité sur ce point
+         puisqu'il vérifie l'écran d'arrivée case par case. */
+      const abouti = pendant.coucheExiste && apres.vue !== vueDepart;
       return {
         destEstFiche: destEstFiche,
         gestePartit: pendant.coucheExiste,
+        gesteAbouti: abouti,
+        vueDepart: vueDepart,
         cible: pendant.cible,
         coucheMontrait: pendant.coucheY,
         coucheHauteur: pendant.coucheHauteur,
@@ -441,7 +527,8 @@ function etendue(xs){
         yFinal: apres.y,
         /* LE SAUT : de combien l'écran bouge entre ce que le doigt voyait et
            ce qui s'affiche quand il le relâche. */
-        sautAuRelachement: pendant.coucheExiste ? apres.y - pendant.coucheY : null
+        sautAuRelachement: abouti ? apres.y - pendant.coucheY : null,
+        valide: abouti
       };
     };
 
