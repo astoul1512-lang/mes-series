@@ -1626,7 +1626,34 @@ const glisseRetour = (function(){
        dépliée se montrait en haut pendant le geste avant de sauter à la bonne
        position au relâchement. C'est aussi ce qui obligeait `cleDefil` à se
        replier sur `ui.acteurId` pour les filmographies. */
-    const y = LISTES[dest] ? (memDefil[cleDefil(dest, cibleParams)] || 0) : 0;
+    /* FLUIDITE-A (05/12/2026) — ET LES FICHES AUSSI, pour exactement la même
+       raison, quatre lignes plus haut dans le même commentaire.
+
+       LE CONSTAT D'ADRIEN : « quand on scrolle et qu'on fait un retour en
+       arrière, ça frise. » C'était ici, et le test `tests/fluidite-retour.js`
+       le mesure : on descend dans One Piece, on ouvre un acteur, on revient au
+       doigt — la couche montrait 0 px pendant tout le mouvement, puis l'écran
+       sautait de 546 px au relâchement. La couche avait pourtant la hauteur
+       voulue (2 434 px) : rien ne manquait, sauf cette condition.
+
+       `LISTES[dest]` SEUL ÉTAIT TROP ÉTROIT parce que la règle de `go()` n'est
+       pas « les listes restaurent » mais :
+
+           (LISTES[v] || (FICHES[v] && revient))
+
+       Or ici `revient` est TOUJOURS vrai — cette couche n'existe que pendant un
+       geste de retour, c'est sa définition même. Les deux termes de `go()` se
+       réduisent donc à « liste ou fiche », et la couche raconte enfin la même
+       histoire que l'écran qui va la remplacer.
+
+       POURQUOI PERSONNE NE L'AVAIT VU : la position FINALE était juste dans les
+       deux cas — `go()` faisait son travail au relâchement. Le mensonge ne
+       durait que le temps du mouvement, et aucun cas ne regardait la couche.
+       L'audit de fluidité, lui, l'expliquait par la hauteur de la page ; douze
+       cas mesurés avec un relais TMDB à 260 ms de latence rendent un écart
+       final de 0 px partout. Ce n'était pas la hauteur, c'était cette ligne. */
+    const y = (LISTES[dest] || FICHES[dest])
+      ? (memDefil[cleDefil(dest, cibleParams)] || 0) : 0;
     couche.scrollTop = y;
 
     el.classList.add('glisse');

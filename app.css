@@ -527,8 +527,21 @@
   /* La pastille qui glisse derrière l'icône active, façon Instagram. Elle
      occupe la largeur d'une colonne et voyage en changeant de `left` ; le
      rond visible est dessiné au centre par ::before. */
+  /* FLUIDITE-A (05/12/2026) — ELLE VOYAGE EN `transform`, PLUS EN `left`.
+     Animer `left` fait recalculer la mise en page à chaque image, sur un
+     élément qui occupe toute la hauteur de la barre fixe, et à chaque
+     changement d'onglet. `translateX` ne touche que la composition.
+
+     ATTENTION, LES DEUX POURCENTAGES NE SE CALCULENT PAS SUR LA MÊME CHOSE :
+     `left:50%` se mesure sur le PARENT, `translateX(50%)` sur l'ÉLÉMENT. Ça
+     tombe juste ici uniquement parce que la pastille fait exactement
+     `100/n %` de large — le JS pose `width` et le décalage ensemble (app-03,
+     `renderNav`), si bien que « un onglet » vaut une largeur de pastille dans
+     les deux repères. Ce n'est pas une équivalence générale : le jour où la
+     pastille ne fera plus une colonne pleine, cette ligne devra changer avec
+     elle. D'où ce pavé, et non un commentaire d'une ligne. */
   #navpip{position:absolute;top:0;left:0;width:25%;height:100%;pointer-events:none;
-    transition:left .3s cubic-bezier(.3,.72,.3,1), opacity .2s}
+    transition:transform .3s cubic-bezier(.3,.72,.3,1), opacity .2s}
   #navpip::before{content:'';position:absolute;left:50%;top:5px;transform:translateX(-50%);
     width:56px;height:32px;border-radius:16px;background:rgba(61,139,255,.15)}
   #navpip.cache{opacity:0}
@@ -746,7 +759,16 @@
   .glisact span{font-size:9.5px;font-weight:800;letter-spacing:.03em;
     text-transform:uppercase;line-height:1.2}
   .glisact:active{background:rgba(0,0,0,.16)}
-  .glisrow{position:relative;z-index:1;will-change:transform;
+  /* FLUIDITE-A (05/12/2026) — `will-change:transform` RETIRÉ D'ICI.
+     Il gardait une couche GPU par ligne glissable, en permanence, sur toutes
+     les lignes de la liste — y compris celles qu'on ne touchera jamais. Or le
+     JS le pose et le retire déjà proprement pendant le geste (app-02, aux
+     lignes qui arment et désarment le glissement), ce qui est exactement
+     l'usage prévu de cette propriété : une promesse pour la durée d'une
+     animation, pas une déclaration permanente. Laissée en CSS, elle ne fait
+     que réserver de la mémoire graphique et empêcher le navigateur de fusionner
+     les couches. */
+  .glisrow{position:relative;z-index:1;
     /* Le navigateur ne doit pas s'approprier le geste horizontal : sans ça,
        iOS déclenche son propre retour de page au lieu de glisser la ligne. */
     touch-action:pan-y}
@@ -834,7 +856,37 @@
   .filmrow .pcard{flex:0 0 104px;min-width:0}
   .filmrow .poster{width:104px;height:156px;border-radius:9px;object-fit:cover}
   .sortiecarte .psub svg{width:10px;height:10px;vertical-align:-1px;color:var(--accent)}
-  .pcard{position:relative;text-align:left}
+  /* FLUIDITE-A (05/12/2026) — LE HORS-ÉCRAN N'EST PLUS MIS EN PAGE.
+     Mon profil pose jusqu'à 581 cartes en un seul `innerHTML`, dont deux ou
+     trois rangées sont visibles. `content-visibility:auto` dit au navigateur de
+     sauter la mise en page et la peinture de ce qui est hors du viewport ;
+     aucune règle de style ne change, donc aucun pixel ne change.
+
+     LE CHIFFRE DE 224 px N'EST PAS UNE ESTIMATION, IL EST MESURÉ — et le
+     premier essai de ce correctif montre pourquoi ça compte. Avec 208 px posés
+     « à vue » (une affiche en 2/3 sur une colonne de 111 px, plus un titre),
+     la hauteur de Mon profil annonçait 9 972 px au lieu de 10 517 : 545 px
+     manquants tant que les cartes n'avaient pas été peintes une première fois.
+     Une position de défilement restaurée dans cette zone aurait été plafonnée
+     par le navigateur — c'est-à-dire que le correctif A8 aurait FABRIQUÉ la
+     panne que l'audit prêtait à tort à A4.
+
+     Relevé des hauteurs réelles : 219 px pour un titre d'une ligne, 224 px pour
+     deux, et 98 cartes sur 125 sont à 224. Comme la hauteur d'une rangée de
+     grille est celle de sa carte la plus haute, presque toutes les rangées font
+     224 px — c'est donc la bonne valeur, pas la moyenne.
+
+     `auto` DEVANT N'EST PAS DÉCORATIF : il demande au navigateur de MÉMORISER
+     la taille réellement mesurée dès qu'il a peint l'élément une fois, et de ne
+     se servir des 224 px que pour les cartes jamais encore peintes. L'écart
+     résiduel ne vit donc que le temps du premier passage.
+
+     VÉRIFIÉ, pas supposé : `tests/fluidite-retour.js` compare des positions de
+     défilement exactes, et porte depuis ce correctif un cas qui restaure PRÈS
+     DU BAS de Mon profil — la seule zone où une sous-estimation de hauteur se
+     verrait. Les cas à mi-page, eux, ne l'auraient jamais vue. */
+  .pcard{position:relative;text-align:left;
+    content-visibility:auto;contain-intrinsic-size:auto 224px}
   .ptap{cursor:pointer}
   .pcard .poster{width:100%;height:auto;aspect-ratio:2/3}
   .pcard .pbadge{position:absolute;top:6px;right:6px;background:rgba(10,12,16,.82);

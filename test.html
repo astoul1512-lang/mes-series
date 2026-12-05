@@ -10616,6 +10616,60 @@ window.MODE_TEST = true;
   });
 
   /* ----------------------------------------------------------------------
+     FLUIDITE-A — LES CACHES POSÉS PAR CE LOT SE PÉRIMENT SUR LE VRAI GESTE.
+
+     Le lot met deux calculs en cache : les trois nombres de l'en-tête de Mon
+     profil (`chiffresDuProfil`, 21,8 ms mesurées) et, le temps d'un rendu, la
+     signature des goûts. Un cache qui ne se périme pas est un bug qui attend,
+     et ce lot en a déjà produit un : la même mémoïsation posée d'abord sur
+     `signatureGouts` avec une clé de version a rendu le test D-9 ROUGE — la
+     pastille annonçait 12 là où elle devait annoncer 0.
+
+     D-9 avait raison, et c'est pour ça que `signatureGouts` s'est rabattue sur
+     le mémo de rendu. `chiffresDuProfil`, lui, GARDE la clé de version, parce
+     qu'un mémo de rendu ne lui servirait à rien — `viewProfile` n'est appelée
+     qu'une fois par rendu. Il assume donc la convention « toute écriture passe
+     par `saveDB` », et ce cas-ci est le prix de cette hypothèse : si quelqu'un
+     ajoute un jour un chemin qui coche un épisode sans `saveDB`, c'est ici que
+     ça se verra, et pas en production sur un compteur figé.
+  ---------------------------------------------------------------------- */
+  groupe('FLUIDITE-A — les caches se périment');
+
+  test('les trois nombres de Mon profil suivent une coche faite au vrai geste', ()=>{
+    db.shows = {}; db.movies = {};
+    const eps = [{e:1,n:'E1',d:HIER,r:30},{e:2,n:'E2',d:HIER,r:30},{e:3,n:'E3',d:HIER,r:30}];
+    db.shows[1] = serie(1, eps, {'1x1':1});
+
+    const avant = chiffresDuProfil();
+    egal(avant.epCount, 1, 'le compte de départ est faux : le cas ne prouverait rien');
+    egal(avant.minutes, 30);
+
+    /* Deuxième appel sans rien changer : c'est bien un cache qu'on éprouve. */
+    vrai(chiffresDuProfil() === avant,
+         'ce n\'est pas un cache — le correctif A7 ne sert à rien');
+
+    /* LE VRAI GESTE, et pas une écriture directe dans `db` : c'est tout
+       l'objet du cas. `tapEp` coche l'épisode ET appelle `saveDB`, qui
+       incrémente `versionBiblio`. Un décor qui écrirait `db.shows[1].watched`
+       à la main sauterait exactement le maillon qu'on veut éprouver. */
+    tapEp(1, 1, 2);
+
+    const apres = chiffresDuProfil();
+    vrai(apres !== avant, 'le cache n\'a pas été périmé par la coche');
+    egal(apres.epCount, 2, 'le compteur d\'épisodes est resté sur sa valeur d\'avant');
+    egal(apres.minutes, 60, 'les minutes sont restées sur leur valeur d\'avant');
+  });
+
+  test('la signature des goûts voit un geste tout de suite, hors rendu', ()=>{
+    db.shows = {}; db.movies = {};
+    db.shows[1] = serie(1, [{e:1,n:'E1',d:HIER,r:30}], {});
+    const a = signatureGouts();
+    tapEp(1, 1, 1);
+    vrai(signatureGouts() !== a,
+         'la signature n\'a pas bougé après une coche : la vitrine ne se périmerait plus');
+  });
+
+  /* ----------------------------------------------------------------------
      LE BUDGET, MESURÉ SUR LES VRAIES REQUÊTES — pas sur la sélection.
 
      LEÇON DU 13/09, APPLIQUÉE. Le lot RETOUR-12 a montré qu'une borne dont
