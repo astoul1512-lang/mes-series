@@ -2540,7 +2540,14 @@ function viderBarreIA(opts){
 /* La réponse peut arriver sur un AUTRE écran : l'état se pose, l'écran que la
    personne regarde ne bouge pas. */
 function rendreSiRechIA(){
-  if(typeof render === 'function' && (typeof view === 'undefined' || view === 'search')) render();
+  if(typeof render !== 'function' || (typeof view !== 'undefined' && view !== 'search')) return;
+  /* `render` refait la barre : quelqu'un qui tape la phrase suivante perdait le
+     curseur, donc le clavier. On ne le rend que s'il écrivait vraiment. */
+  const a = document.activeElement;
+  const ici = a && a.id === 'q' && a.value ? a.selectionStart : null;
+  render();
+  const i = ici === null ? null : document.getElementById('q');
+  if(i && i.value){ i.focus(); try{ i.setSelectionRange(ici, ici); }catch(e){} }
 }
 
 /* Rend `true` si l'écran montre ce qui a été compris. `opts` vient de la barre ✦
@@ -2586,7 +2593,11 @@ async function poserFiltresIA(f, opts){
   /* Les plateformes se résolvent AVANT la garde : une plateforme non déclarée
      (« un truc sur ADN ») ne pose rien, et vidait pourtant la barre. */
   const plates = (f.plateformes || []).map(plateDeCleIA).filter(x => x != null);
-  if(!criteres.length && !plates.length){
+  /* UNE FAMILLE SEULE N'EST PAS « COMPRIS », depuis la barre ✦ : la personne ou la
+     plateforme demandée n'a pas été retrouvée, et « ✦ Compris » s'affichait
+     au-dessus de tous les films du catalogue. */
+  const maigre = muet && criteres.every(c => c.cle === 'fam') && !gens.length;
+  if((!criteres.length || maigre) && !plates.length){
     if(!muet) toast('✦ Pas compris — décris un genre, une époque, une durée…');
     return false;
   }

@@ -1323,7 +1323,8 @@ function relancerRech(){
   if(document.getElementById('rres')) peindreRech();
   /* SPEC-12 — l'IA peut répondre quand on a déjà changé d'écran : la grille se
      charge, l'écran qu'on regarde ne bouge pas. */
-  else if(view === 'search') render();
+  else if(typeof rendreSiRechIA === 'function') rendreSiRechIA();
+  else render();
   if(!duCache) chargerGrilleRech();
 }
 

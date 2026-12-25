@@ -296,6 +296,7 @@ export type Tache = {
   jetons?: number;          // plafond de sortie (défaut MAX_JETONS_SORTIE)
 };
 
+// UNE TÂCHE PAR LIGNE, même longue : `lance-tests.js` lit cette liste ligne à ligne.
 export const TACHES: Record<string, Tache> = {
   // Le pitch du hero. Jusqu'à trente par jour depuis RETOUR-01 point 5 (il
   // suit chaque changement de hero, plus seulement le premier du matin).
@@ -311,8 +312,7 @@ export const TACHES: Record<string, Tache> = {
   // réécrire un intitulé est de la mise en forme, pas de la mémoire.
   // SPEC-12 — calculée dans le lot du jour, après le rendu : personne n'attend,
   // l'escalade peut donc prendre son temps (vingt secondes au lieu de dix).
-  intitules_rangees: { etage_depart: 3, escalade_vers: 1, maxlong: 60,  maxtitres: 12,
-                       temps_requete: 20000, temps_appel: 12000, temps_depart: 8000 },
+  intitules_rangees: { etage_depart: 3, escalade_vers: 1, maxlong: 60,  maxtitres: 12, temps_requete: 20000, temps_appel: 12000, temps_depart: 8000 },
   //
   // ---- `profil_humeur` A ÉTÉ RETIRÉE — décision d'Adrien du 10/08/2026 ----
   //
@@ -429,9 +429,7 @@ export const TACHES: Record<string, Tache> = {
   // CE N'EST PAS PROUVÉ : le fort n'a jamais eu ce temps en production. S'il
   // dépasse encore vingt secondes dans `ia_journal`, on change de modèle, on ne
   // rallonge pas. `jetons` : soixante titres ET la réflexion sous un même plafond.
-  suggestions_famille: { etage_depart: 1, maxlong: 60, maxtitres: 12,
-                         temps_requete: 30000, temps_appel: 20000, reserve: 8000,
-                         jetons: 8000 },
+  suggestions_famille: { etage_depart: 1, maxlong: 60, maxtitres: 12, temps_requete: 30000, temps_appel: 20000, reserve: 8000, jetons: 8000 },
 
   // ---- SPEC-09 LOT 1 (01/09/2026) — L'IA CONTRÔLE LES RANGÉES LOCALES ----
   //
@@ -459,8 +457,7 @@ export const TACHES: Record<string, Tache> = {
   // sur huit au léger (1 145 ms). Les deux premiers étages ne servaient donc
   // strictement à rien d'autre qu'à faire attendre.
   // SPEC-12 — même lot du jour qu'`intitules_rangees`, même temps.
-  ordonner_rangee: { etage_depart: 3, escalade_vers: 1, maxlong: 60, maxtitres: 40,
-                     temps_requete: 20000, temps_appel: 12000, temps_depart: 8000 },
+  ordonner_rangee: { etage_depart: 3, escalade_vers: 1, maxlong: 60, maxtitres: 40, temps_requete: 20000, temps_appel: 12000, temps_depart: 8000 },
 
   // ---- SPEC-11 (29/08/2026) — LA BARRE ✦ DEVIENT UN VRAI INTERPRÈTE ----
   //
@@ -577,8 +574,7 @@ export const TACHES: Record<string, Tache> = {
   // répond DANS LA FOULÉE : un seul appel avant le premier résultat, quel que
   // soit le cas. Les formes `filtres` et `titre` sont celles
   // d'`interpreter_recherche`, qui reste le recours quand l'aiguillage se trompe.
-  envie_dialogue: { etage_depart: 3, escalade_vers: 1, maxlong: 90, maxtitres: 12,
-                    jetons: 3000 },
+  envie_dialogue: { etage_depart: 3, escalade_vers: 1, maxlong: 90, maxtitres: 12, jetons: 3000 },
 };
 
 // ---------------------------------------------------------------------------
