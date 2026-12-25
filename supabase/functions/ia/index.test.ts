@@ -30,12 +30,12 @@ function assertEquals(a: unknown, b: unknown, msg = ""): void {
 
 import {
   rpc, servir, oublierFournisseurs, attenteDe, bornerTempsRequetePourTest,
-  CACHE_FOURNISSEURS_MS,
+  accelererTempsPourTest, CACHE_FOURNISSEURS_MS,
 } from "./relais.ts";
 import {
   construire, meriteEscalade, valider, tacheConnue, INTERDIT_EMOTION, CONSIGNE_COMMUNE,
 } from "./gabarits.ts";
-import { ALERTE_TAG, corpsAlerte, texteAlerte } from "./alerte.ts";
+import { ALERTE_TAG, corpsAlerte, corpsDiagnostic, texteAlerte } from "./alerte.ts";
 import {
   BUDGET_GLOBAL_JOUR, BUDGET_UTILISATEUR_JOUR, FOURNISSEURS, MAX_JETONS_SORTIE,
   ORIGINES, TACHES, TIMEOUT_MS, TIMEOUT_REQUETE_MS,
@@ -82,6 +82,19 @@ type Plan = {
   /* Le budget de temps de la requête entière, en millisecondes. Un cas qui
      vérifie la borne des cinq étages ne peut pas attendre vingt secondes. */
   budgetTemps?: number;
+  /* SPEC-12 — LE TEMPS ACCÉLÉRÉ. Toutes les durées de `config.ts` sont divisées
+     par ce facteur : on éprouve les VRAIS réglages (30 s, 20 s, 6 s) sans les
+     attendre. `lenteurs` s'écrit alors en millisecondes RÉELLES, divisées de
+     même, et par étage : un fort lent devant un léger rapide est justement la
+     panne de `suggestions_famille`, et `lenteur` seul ne savait pas la dire. */
+  accelere?: number;
+  lenteurs?: Record<string, number>;
+  // Ce que rend `ia_diagnostiquer` : les pannes qui VIENNENT de s'ouvrir.
+  diagnostic?: unknown[];
+  // Le secret attendu par la sonde (table `cron_secrets`).
+  secretSonde?: string;
+  // La colonne `demande` n'existe pas encore : PostgREST refuse la ligne.
+  journalAncien?: boolean;
   /* Ce que rend `ia_ouvrir_incident` : `true` = c'est LA BASCULE, une alerte
      doit partir ; `false` = l'incident était déjà ouvert, on se tait.
      Par défaut `true` — le cas le plus intéressant. */
@@ -101,6 +114,7 @@ const RPC_VOID = ["ia_saturer", "ia_rendre_budget", "ia_rendre_fournisseur"];
 function faireSemblant(plan: Plan) {
   const vrai = globalThis.fetch;
   if (plan.budgetTemps) bornerTempsRequetePourTest(plan.budgetTemps);
+  if (plan.accelere) accelererTempsPourTest(plan.accelere);
   const vues: { url: string; corps: unknown; signal: boolean; entetes: string }[] = [];
   globalThis.fetch = ((url: string | URL | Request, init?: RequestInit) => {
     const u = String(url);
@@ -149,7 +163,14 @@ function faireSemblant(plan: Plan) {
     if (RPC_VOID.some((n) => u.indexOf("/rpc/" + n) >= 0)) {
       return plan.rpcVide ? vide() : rendre(null);
     }
-    if (u.indexOf("/ia_journal") >= 0) return rendre(null, 201);
+    if (u.indexOf("/rpc/ia_diagnostiquer") >= 0) return rendre(plan.diagnostic || []);
+    if (u.indexOf("/cron_secrets") >= 0) {
+      return rendre(plan.secretSonde ? [{ valeur: plan.secretSonde }] : []);
+    }
+    if (u.indexOf("/ia_journal") >= 0) {
+      return plan.journalAncien && corps && "demande" in (corps as Record<string, unknown>)
+        ? rendre({ code: "PGRST204" }, 400) : rendre(null, 201);
+    }
     if (u.indexOf("/ia_fournisseurs") >= 0) {
       return plan.fournisseurs === null
         ? rendre({ erreur: "nope" }, 500)
@@ -184,10 +205,13 @@ function faireSemblant(plan: Plan) {
        tests, c'est la laisser se faire supprimer un jour sans que rien rougisse.
        On rejette donc comme le ferait `fetch`, et `appeler` traduira en 599. */
     const sig = (init && (init as RequestInit).signal) || null;
+    const lent = plan.lenteurs
+      ? (plan.lenteurs[cle] ?? plan.lenteurs[base] ?? 0) / (plan.accelere || 1)
+      : plan.lenteur;
     const attendre = <T>(v: T): Promise<T> =>
-      plan.lenteur
+      lent
         ? new Promise<T>((ok, non) => {
-          const t = setTimeout(() => ok(v), plan.lenteur);
+          const t = setTimeout(() => ok(v), lent);
           if (sig) {
             if (sig.aborted) { clearTimeout(t); non(new Error("AbortError")); return; }
             sig.addEventListener("abort", () => {
@@ -230,7 +254,8 @@ function faireSemblant(plan: Plan) {
       // Le budget de temps revient toujours à sa valeur de production : un cas
       // qui l'aurait laissé à 100 ms ferait échouer les suivants, au hasard de
       // l'ordre d'exécution.
-      if (plan.budgetTemps) bornerTempsRequetePourTest(TIMEOUT_REQUETE_MS);
+      if (plan.budgetTemps) bornerTempsRequetePourTest(0);
+      if (plan.accelere) accelererTempsPourTest(1);
     },
   };
 }
@@ -1517,7 +1542,7 @@ Deno.test("aucune clé ne quitte le serveur, dans aucune URL et dans aucun corps
   } finally { f.rendre(); }
 });
 
-Deno.test("le journal porte cinq clés, et pas une de plus", async () => {
+Deno.test("le journal porte six clés, et pas une de plus", async () => {
   /* Mutations survivantes : l'`uid` ajouté au corps du journal, et le prompt
      complet. Le §4.2 dit « ni prompt, ni réponse, ni identifiant de personne » ;
      c'était affirmé par un commentaire et par rien d'autre. La suite inspectait
@@ -1526,7 +1551,11 @@ Deno.test("le journal porte cinq clés, et pas une de plus", async () => {
   try {
     await servir(requete(PITCH));
     const l = f.journal()[0];
-    assertEquals(Object.keys(l).sort().join(","), "duree_ms,fournisseur,ok,statut,tache");
+    assertEquals(Object.keys(l).sort().join(","), "demande,duree_ms,fournisseur,ok,statut,tache");
+    /* `demande` (SPEC-12) est un tirage au sort, refait à chaque requête : il
+       relie entre elles les lignes d'UNE demande et ne désigne personne. */
+    assert(/^[0-9a-f-]{36}$/.test(String(l.demande)), "demande : " + l.demande);
+    assert(String(l.demande).indexOf("u-1") < 0);
   } finally { f.rendre(); }
 });
 
@@ -1910,9 +1939,11 @@ Deno.test("C2 — le modèle OpenRouter est celui qui sait faire de la sortie st
   const MORTS: Record<string, string> = {
     "inclusionai/ling-3.0-tiny:free": "pas de `structured_outputs` — HTTP 400 (014)",
     "nvidia/nemotron-nano-9b-v2:free": "retiré du catalogue — HTTP 404 (019)",
+    "nvidia/nemotron-3-super-120b-a12b:free": "retiré du catalogue — HTTP 404 (020)",
+    "nex-agi/nex-n2.5-mini:free": "retiré du catalogue, constaté le 25/12 (020)",
   };
   const or_ = FOURNISSEURS.find((x) => x.nom === "openrouter")!;
-  assertEquals(or_.modele, "nex-agi/nex-n2.5-mini:free",
+  assertEquals(or_.modele, "z-ai/glm-5.3:free",
     "modèle OpenRouter changé : vérifier `structured_outputs` dans /api/v1/models avant");
   assertEquals(MORTS[or_.modele], undefined,
     "ce modèle a DÉJÀ échoué en production : " + MORTS[or_.modele]);
@@ -3064,4 +3095,262 @@ Deno.test("envie_dialogue : `fini` se déduit de la question, il ne se recopie p
   const options = valider("envie_dialogue",
     { ...base, question: { texte: "Du bien comment ?", options: "pas un tableau" } })!;
   assertEquals(options.fini, true, "des options qui ne sont pas un tableau ⇒ fini");
+});
+
+/* ==================== SPEC-12 — LA REMISE EN SERVICE (25/12/2026) ====================
+
+   Ces cas tournent sur les VRAIS réglages de `config.ts`, en temps accéléré
+   (÷ 20). Un cas qui réécrirait les durées à sa façon prouverait que la
+   mécanique existe, pas que les nombres livrés font ce qu'on en attend. */
+
+Deno.test("SPEC-12 : suggestions_famille — le modèle fort a le temps de répondre", async () => {
+  /* LA PANNE, REJOUÉE. Douze demandes sur treize : coupé à 8 s. Ici il met 15 s. */
+  const f = faireSemblant({ fournisseurs: null, defaut: SUGG_OK, accelere: 20,
+    lenteurs: { "gemini-flash": 15000 } });
+  try {
+    const r = await servir(requete(SUGG));
+    assertEquals(JSON.stringify(await r.json()), SUGG_OK);
+    assertEquals(f.journal().length, 1, "le fort devait répondre du premier coup");
+    assertEquals(f.journal()[0].fournisseur, "gemini-flash");
+  } finally { f.rendre(); }
+});
+
+Deno.test("SPEC-12 : suggestions_famille — le repli léger garde un temps UTILE", async () => {
+  /* L'autre moitié de la panne : le léger héritait de 1,3 s quand son seul
+     succès en avait pris 4,1. Il en met 6 ici, le plancher de la spec, et le
+     fort ne répond jamais. */
+  const f = faireSemblant({ fournisseurs: null, defaut: SUGG_OK, accelere: 20,
+    lenteurs: { "gemini-flash": 60000, "gemini-flash-lite": 6000 } });
+  try {
+    const r = await servir(requete(SUGG));
+    assertEquals(JSON.stringify(await r.json()), SUGG_OK, "le repli n'a pas eu le temps");
+    assertEquals(f.journal().map((l) => l.fournisseur + ":" + l.statut).join(" "),
+      "gemini-flash:599 gemini-flash-2:6 gemini-flash-lite:200");
+  } finally { f.rendre(); }
+});
+
+Deno.test("SPEC-12 : suggestions_famille — trente secondes bornent VRAIMENT la demande", async () => {
+  const f = faireSemblant({ fournisseurs: null, accelere: 20,
+    lenteurs: { "gemini-flash": 90000, "gemini-flash-lite": 90000, "openrouter": 90000 } });
+  const t0 = Date.now();
+  try {
+    const r = await servir(requete(SUGG));
+    assertEquals(JSON.stringify(await r.json()), '{"indisponible":true}');
+    const reel = (Date.now() - t0) * 20;
+    assert(reel < 37000, "la demande a duré l'équivalent de " + reel + " ms");
+    assert(f.etages().length >= 2, "le repli n'a même pas été tenté");
+  } finally { f.rendre(); }
+});
+
+Deno.test("SPEC-12 : un doigt attend — l'escalade laisse un temps réel au modèle fort", async () => {
+  /* Avant : le léger brûlait ses 8 s, le fort était coupé à 1,1–1,5 s et
+     n'aboutissait presque jamais. Il lui en reste au moins 3 maintenant, et la
+     demande entière tient toujours dans dix secondes. */
+  const f = faireSemblant({ fournisseurs: null, accelere: 20,
+    lenteurs: { "gemini-flash-lite": 60000, "gemini-flash": 3000 } });
+  const t0 = Date.now();
+  try {
+    const r = await servir(requete({ tache: "pourquoi_lui", params: { titre: "Heat" } }));
+    assertEquals(JSON.stringify(await r.json()), '{"texte":"Une phrase honnête.","escalade":true}');
+    assert((Date.now() - t0) * 20 < 12500, "un doigt a attendu plus de dix secondes");
+  } finally { f.rendre(); }
+});
+
+Deno.test("SPEC-12 : un succès lent du léger n'est pas sacrifié à l'escalade", async () => {
+  /* 5 483 ms : le succès le plus lent jamais relevé au journal sur le léger.
+     Le couper serait payer l'escalade avec des réponses qui arrivaient. */
+  const f = faireSemblant({ fournisseurs: null, accelere: 20,
+    lenteurs: { "gemini-flash-lite": 5483 } });
+  try {
+    const r = await servir(requete({ tache: "pourquoi_lui", params: { titre: "Heat" } }));
+    assertEquals(JSON.stringify(await r.json()), '{"texte":"Une phrase honnête."}');
+  } finally { f.rendre(); }
+});
+
+Deno.test("SPEC-12 : en arrière-plan, l'escalade a tout son temps", async () => {
+  const f = faireSemblant({ fournisseurs: null, defaut: '{"ordre":[1,0]}', accelere: 20,
+    lenteurs: { "gemini-flash-lite": 60000, "gemini-flash": 8000 } });
+  try {
+    const r = await servir(requete({ tache: "ordonner_rangee",
+      params: { rangee: "Acclamés", candidats: ["Heat (1995)", "Ronin (1998)"] } }));
+    assertEquals((await r.json()).escalade, true, "le fort n'a pas eu ses huit secondes");
+  } finally { f.rendre(); }
+});
+
+Deno.test("SPEC-12 : ce qui fait attendre un doigt reste sous dix secondes", () => {
+  for (const nom of ["envie_dialogue", "interpreter_recherche", "envie_phrase",
+                     "ambiance_desc", "pourquoi_lui", "pitch_humeur"]) {
+    assertEquals(TACHES[nom].temps_requete ?? TIMEOUT_REQUETE_MS, 10000, nom);
+  }
+  assertEquals(TIMEOUT_REQUETE_MS, 10000);
+});
+
+Deno.test("SPEC-12 : la réflexion est réglée sur le modèle fort, et sur lui seul", async () => {
+  /* Un modèle qui ne connaît pas `thinkingLevel` rendrait 400 : le réglage ne
+     part que pour ceux dont la documentation le déclare. */
+  const f = faireSemblant({ fournisseurs: null, reponses: { "gemini-flash": { statut: 503 } },
+    defaut: SUGG_OK });
+  try {
+    await servir(requete(SUGG));
+    const g = f.vues.filter((v) => v.url.indexOf("generativelanguage") >= 0)
+      .map((v) => (v.corps as Record<string, any>).generationConfig);
+    assertEquals(g[0].thinkingConfig.thinkingLevel, "low");
+    assertEquals(g[1].thinkingConfig, undefined, "le léger n'a rien demandé");
+    assert(g[0].maxOutputTokens >= 6000, "60 titres ET la réflexion dans " + g[0].maxOutputTokens);
+  } finally { f.rendre(); }
+});
+
+/* ---- LE JOURNAL ---- */
+Deno.test("SPEC-12 : les lignes d'une même demande portent le même numéro", async () => {
+  const f = faireSemblant({ fournisseurs: null, reponses: { "gemini-flash": { statut: 503 } },
+    defaut: SUGG_OK });
+  try {
+    await servir(requete(SUGG));
+    await servir(requete(SUGG));
+    const nums = f.journal().map((l) => l.demande);
+    assert(nums.length >= 6 && new Set(nums).size === 2, JSON.stringify(nums));
+  } finally { f.rendre(); }
+});
+
+Deno.test("SPEC-12 : fonction déployée avant la migration — le journal ne devient pas muet", async () => {
+  const f = faireSemblant({ fournisseurs: null, journalAncien: true });
+  try {
+    await servir(requete(PITCH));
+    const j = f.journal();
+    assertEquals(j.length, 2, "la ligne refusée devait être réécrite sans `demande`");
+    assertEquals("demande" in j[1], false);
+    assertEquals(j[1].statut, 200);
+  } finally { f.rendre(); }
+});
+
+/* ---- LES PANNES D'ÉTAGE ---- */
+Deno.test("SPEC-12 : un étage tombé lance le diagnostic, même si la demande aboutit", async () => {
+  /* C'est l'angle mort de 018 : elle n'alerte que si PERSONNE ne répond. */
+  Deno.env.set("IA_ALERTE_UID", "adrien");
+  Deno.env.set("VAPID_PRIVEE", "x");
+  const f = faireSemblant({ fournisseurs: null, defaut: SUGG_OK,
+    reponses: { "gemini-flash": { statut: 503 } },
+    diagnostic: [{ genre: "etage", nom: "gemini-flash", statut: 503 }] });
+  try {
+    const r = await servir(requete(SUGG));
+    assertEquals(JSON.stringify(await r.json()), SUGG_OK);
+    assertEquals(f.appels("/rpc/ia_diagnostiquer").length, 1);
+    assertEquals(f.vues.filter((v) => v.url.indexOf("push_appareils") >= 0).length, 1,
+      "la panne simulée n'est pas allée jusqu'aux appareils");
+  } finally { f.rendre(); Deno.env.delete("IA_ALERTE_UID"); Deno.env.delete("VAPID_PRIVEE"); }
+});
+
+Deno.test("SPEC-12 : déjà signalée, une panne d'étage se tait", async () => {
+  Deno.env.set("IA_ALERTE_UID", "adrien");
+  Deno.env.set("VAPID_PRIVEE", "x");
+  const f = faireSemblant({ fournisseurs: null, defaut: SUGG_OK,
+    reponses: { "gemini-flash": { statut: 503 } }, diagnostic: [] });
+  try {
+    await servir(requete(SUGG));
+    assertEquals(f.vues.filter((v) => v.url.indexOf("push_appareils") >= 0).length, 0);
+  } finally { f.rendre(); Deno.env.delete("IA_ALERTE_UID"); Deno.env.delete("VAPID_PRIVEE"); }
+});
+
+Deno.test("SPEC-12 : une demande sans accroc ne coûte aucun diagnostic", async () => {
+  const f = faireSemblant({ fournisseurs: null });
+  try {
+    await servir(requete(PITCH));
+    assertEquals(f.appels("/rpc/ia_diagnostiquer").length, 0);
+  } finally { f.rendre(); }
+});
+
+Deno.test("SPEC-12 : plusieurs pannes d'un coup font UNE notification, qui les nomme", () => {
+  const c = JSON.parse(corpsDiagnostic([
+    { genre: "etage", nom: "openrouter", statut: 404 },
+    { genre: "tache", nom: "suggestions_famille", statut: 599 },
+  ]));
+  assert(/openrouter/.test(c.corps) && /404/.test(c.corps), c.corps);
+  assert(/suggestions_famille/.test(c.corps), c.corps);
+  assert(c.tag !== ALERTE_TAG, "même tag que la panne totale : l'une effacerait l'autre");
+  assertEquals(corpsDiagnostic([]), "");
+});
+
+/* ---- LA SONDE ---- */
+const sonder = (secret?: string) => new Request("https://projet.supabase.co/functions/v1/ia", {
+  method: "POST", body: '{"sonde":true}',
+  headers: { "Content-Type": "application/json", ...(secret ? { "x-cron-secret": secret } : {}) },
+});
+
+Deno.test("SPEC-12 : la sonde appelle CHAQUE étage actif, et l'écrit au journal", async () => {
+  const f = faireSemblant({ fournisseurs: null, secretSonde: "s3cret",
+    reponses: { "openrouter": { statut: 404 } } });
+  try {
+    const r = await servir(sonder("s3cret"));
+    assertEquals(r.status, 200);
+    assertEquals(f.etages().length, 5, "un étage n'a pas été essayé");
+    const j = f.journal();
+    assertEquals(j.map((l) => l.fournisseur).sort().join(","),
+      "gemini-flash,gemini-flash-2,gemini-flash-lite,gemini-flash-lite-2,openrouter");
+    assert(j.every((l) => l.tache === "sonde"));
+    assertEquals(j.find((l) => l.fournisseur === "openrouter")!.statut, 404);
+    assertEquals(f.appels("/rpc/ia_diagnostiquer").length, 1);
+    assertEquals((await r.json()).etages.length, 5);
+  } finally { f.rendre(); }
+});
+
+Deno.test("SPEC-12 : la sonde est fermée à qui n'a pas le secret", async () => {
+  for (const [attendu, donne] of [["s3cret", "autre!"], ["s3cret", "s3cre"], ["", "x"]]) {
+    const f = faireSemblant({ fournisseurs: null, secretSonde: attendu });
+    try {
+      assertEquals((await servir(sonder(donne))).status, 401, attendu + "/" + donne);
+      assertEquals(f.etages().length, 0, "un inconnu a dépensé du quota");
+    } finally { f.rendre(); }
+  }
+  // Sans en-tête du tout, c'est une requête ordinaire : jeton exigé.
+  const f = faireSemblant({ fournisseurs: null, secretSonde: "s3cret" });
+  try { assertEquals((await servir(sonder())).status, 401); } finally { f.rendre(); }
+});
+
+Deno.test("SPEC-12 : la sonde dit quand une clé manque, au lieu de l'enjamber", async () => {
+  Deno.env.delete("GEMINI_API_KEY2");
+  const f = faireSemblant({ fournisseurs: null, secretSonde: "s" });
+  try {
+    const d = await (await servir(sonder("s"))).json();
+    assertEquals(d.etages.filter((e: { statut: number }) => e.statut === 0).length, 2);
+  } finally { f.rendre(); Deno.env.set("GEMINI_API_KEY2", CLE_2); }
+});
+
+/* ---- L'AIGUILLAGE DE LA BARRE ✦ ---- */
+const ENVIE = (p: Record<string, unknown>) =>
+  ({ phrase: "un film d'action avec Will Smith", famille: "tout", aiguillage: true, ...p });
+
+Deno.test("SPEC-12 : la première étape sait aiguiller, les suivantes n'en parlent plus", () => {
+  const un = construire("envie_dialogue", ENVIE({}))!;
+  assert(/mode = "filtres"/.test(un.consigne) && /mode = "titre"/.test(un.consigne));
+  assert("filtres" in (un.schema.properties as Record<string, unknown>));
+  const deux = construire("envie_dialogue", ENVIE({ reponses: [{ q: "Seul ?", r: "Oui" }] }))!;
+  assert(!/mode = "filtres"/.test(deux.consigne), "on n'aiguille pas au milieu d'un dialogue");
+});
+
+Deno.test("SPEC-12 : une app d'avant la v121 garde son dialogue, mot pour mot", () => {
+  /* Elle ne sait pas lire `mode` : lui rendre des filtres la ferait retomber
+     sur la recherche de texte. */
+  const vieux = construire("envie_dialogue", { phrase: "x", famille: "tout" })!;
+  assert(!/mode = "filtres"/.test(vieux.consigne));
+  assert(!("mode" in (vieux.schema.properties as Record<string, unknown>)));
+});
+
+Deno.test("SPEC-12 : envie_dialogue rend des filtres, un titre, ou l'envie", () => {
+  assertEquals(JSON.stringify(valider("envie_dialogue", { mode: "filtres", titres: [],
+    filtres: { famille: "film", genres: ["action", "inventé"], personnes: ["Will Smith"] } })),
+    '{"mode":"filtres","filtres":{"famille":"film","genres":["action"],"personnes":["Will Smith"]}}');
+  assertEquals(JSON.stringify(valider("envie_dialogue", { mode: "titre",
+    titres: [{ nom: "Le Loup de Wall Street", media: "film", annee: 2013 }] })),
+    '{"mode":"titre","titres":[{"nom":"Le Loup de Wall Street","media":"film","annee":2013}]}');
+  const envie = valider("envie_dialogue", { mode: "envie", titres: [{ nom: "Heat", media: "film" }] })!;
+  assertEquals(envie.mode, undefined, "l'envie garde sa forme d'avant");
+  assertEquals(envie.fini, true);
+});
+
+Deno.test("SPEC-12 : un aiguillage bancal ne jette pas des titres valables", () => {
+  const r = valider("envie_dialogue", { mode: "filtres", filtres: { genres: ["inventé"] },
+    titres: [{ nom: "Heat", media: "film" }] })!;
+  assertEquals(r.titres!.length, 1);
+  assertEquals(r.mode, undefined);
+  assertEquals(valider("envie_dialogue", { mode: "filtres", filtres: {}, titres: [] }), null);
 });

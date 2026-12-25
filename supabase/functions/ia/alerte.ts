@@ -70,6 +70,35 @@ export function corpsAlerte(motif: MotifPanne): string {
 }
 
 /* ---------------------------------------------------------------------------
+   LA PANNE PARTIELLE — SPEC-12 (25/12/2026)
+
+   Un étage mort, ou une tâche qui n'aboutit plus, pendant que le reste répond.
+   UN AUTRE TAG que la panne totale : avec le même, « openrouter ne répond plus »
+   remplacerait « IA injoignable » sur le téléphone, et la petite nouvelle
+   effacerait la grande.
+   PLUSIEURS PANNES, UNE NOTIFICATION : elles arrivent ensemble quand un
+   fournisseur entier tombe, et une pile d'alertes fait couper les alertes.
+   Le code est écrit en clair : c'est lui qui dit quoi faire (404, le modèle
+   n'existe plus ; 0, la clé n'est pas posée ; 599, trop lent).
+--------------------------------------------------------------------------- */
+export const DIAGNOSTIC_TAG = "ia:diagnostic";
+export type PanneNommee = { genre?: string; nom?: string; statut?: number | null };
+
+export function corpsDiagnostic(pannes: PanneNommee[]): string {
+  const l = pannes.filter((p) => p && p.nom);
+  if (!l.length) return "";
+  const phrases = l.map((p) =>
+    (p.genre === "tache" ? "« " + p.nom + " » échoue plus d'une fois sur deux"
+                         : p.nom + " ne répond plus") +
+    (p.statut === null || p.statut === undefined ? "" : " (" + p.statut + ")"));
+  return JSON.stringify({
+    titre: l.length > 1 ? "⚠️ IA : " + l.length + " pannes partielles" : "⚠️ IA : panne partielle",
+    corps: phrases.join(" · ") + " — l'app continue.",
+    url: APP, tag: DIAGNOSTIC_TAG,
+  });
+}
+
+/* ---------------------------------------------------------------------------
    L'ENVOI.
 
    Trois conditions, et chacune peut manquer sans que ce soit une erreur :
@@ -87,6 +116,11 @@ export function corpsAlerte(motif: MotifPanne): string {
    froid.
 --------------------------------------------------------------------------- */
 export async function envoyerAlerte(motif: MotifPanne): Promise<boolean> {
+  return await envoyerCharge(corpsAlerte(motif));
+}
+
+export async function envoyerCharge(charge: string): Promise<boolean> {
+  if (!charge) return false;
   const uid = Deno.env.get("IA_ALERTE_UID") || "";
   const vapidPrivee = Deno.env.get("VAPID_PRIVEE") || "";
   const url = Deno.env.get("SUPABASE_URL") || "";
@@ -118,7 +152,6 @@ export async function envoyerAlerte(motif: MotifPanne): Promise<boolean> {
       "mailto:notifications@mes-series.app", vapidPublique, vapidPrivee,
     );
 
-    const charge = corpsAlerte(motif);
     let unSucces = false;
     for (const a of appareils) {
       try {
