@@ -992,6 +992,7 @@ function nouvelleOuvertureRech(){
      survit — un titre ne change pas d'identifiant, et le relire serait payer
      deux fois la même réponse. */
   r.envieD = null;
+  if(typeof perimerDemandeIA === 'function') perimerDemandeIA();   // SPEC-12
   if(typeof oublierCacheEnvieIA === 'function') oublierCacheEnvieIA();
   r.jeu = null;
   r.touche = false;
@@ -1320,7 +1321,9 @@ function relancerRech(){
   /* La feuille est peut-être ouverte : on repeint la ZONE des résultats plutôt
      que l'écran entier, sans quoi le rendu la refermerait sous les doigts. */
   if(document.getElementById('rres')) peindreRech();
-  else render();
+  /* SPEC-12 — l'IA peut répondre quand on a déjà changé d'écran : la grille se
+     charge, l'écran qu'on regarde ne bouge pas. */
+  else if(view === 'search') render();
   if(!duCache) chargerGrilleRech();
 }
 
@@ -3027,6 +3030,11 @@ function validerRech(){
      dialogue au lieu de poser deux filtres. La spec du RETOUR-14 écrivait
      « INCHANGÉS » ; l'arbitrage dit l'inverse, et c'est l'arbitrage qui gagne.
 
+     SPEC-12 (25/12/2026) — ELLES L'ONT RETROUVÉ, ET LA LIGNE N'A PAS BOUGÉ. Le
+     dialogue aiguille lui-même : sa première étape dit si la phrase est une
+     envie, des critères ou une œuvre précise (`suivreAiguillageIA`, app-14). Le
+     paragraphe ci-dessus raconte donc ce qui a été vrai deux mois.
+
      POURQUOI `interpreterRechercheIA` RESTE DANS LE DÉPÔT, intacte, et sa tâche
      dans la liste blanche du relais : le retour en arrière est CETTE LIGNE.
      Supprimer le code aurait transformé un changement d'avis en réécriture, et
@@ -3053,6 +3061,7 @@ function basculerEnvieRech(){
      que le mode ne puisse pas s'allumer sans que rien ne le serve. */
   if(typeof iaActive === 'function' && !iaActive('recherche')){ r.envie = false; return; }
   r.envie = !r.envie;
+  if(typeof perimerDemandeIA === 'function') perimerDemandeIA();   // SPEC-12
   clearTimeout(rechTimer); avorterRech();
   r.qtitres = []; r.qgens = []; r.qloading = false; r.qerr = '';
   /* RETOUR-14 — ÉTEINDRE LE ✦ FERME LE DIALOGUE. Le laisser ouvert rendrait la
@@ -3208,7 +3217,7 @@ function abandonnerDialogueEnvieRech(){
   r.envieD = null;
   r.envie = false;
   poserStatutIA(null);
-  render();
+  if(view === 'search') render();
   if(enRechercheTitre()) lancerTitre(true);
   else peindreRech();
 }

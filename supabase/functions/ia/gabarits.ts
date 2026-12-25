@@ -458,7 +458,12 @@ export function tacheConnue(tache: unknown): tache is string {
    DANS LE DOUTE, L'ENVIE — l'inverse d'`interpreter_recherche`. C'est le mode
    qui affiche toujours quelque chose, et celui d'aujourd'hui.
 --------------------------------------------------------------------------- */
-const CONSIGNE_AIGUILLAGE = [
+/* LA PHRASE EST DONNÉE ICI, EN TÊTE. Elle n'arrivait qu'à la toute fin, sous une
+   ligne disant que « la suite ne concerne que l'envie » : le modèle devait donc
+   classer une phrase qu'on venait de déclarer hors sujet. */
+const consigneAiguillage = (phrase: string) => [
+  "",
+  "LA PHRASE DE LA PERSONNE : " + phrase,
   "",
   "D'ABORD, dis dans `mode` ce que la personne demande. Un seul des trois :",
   "",
@@ -475,7 +480,8 @@ const CONSIGNE_AIGUILLAGE = [
   "intrigue, une scène, un personnage (« le film où un acteur connu joue un",
   "courtier qui se drogue »). Une personne citée pour ce que fait son",
   "PERSONNAGE, c'est ce mode. Mets dans `titres` de UN à CINQ candidats, du plus",
-  "probable au moins probable, et pas de `question`.",
+  "probable au moins probable, et pas de `question`. Chacun porte son `nom`",
+  "exact, son `annee`, et son `media` : « film » ou « serie », rien d'autre.",
   "",
   'mode = "envie" — tout le reste : une humeur, une ambiance, une envie floue',
   "(« un petit film cool sans prise de tête »). DANS LE DOUTE, C'EST CE MODE.",
@@ -485,7 +491,8 @@ const CONSIGNE_AIGUILLAGE = [
   "  plateformes : " + PLATEFORMES_PERMISES.join(" | "),
   "(`famille` prend les valeurs de `fam`, `note_mini` celles de `note`.)",
   "",
-  'TOUT CE QUI SUIT NE CONCERNE QUE mode = "envie".',
+  'TOUT CE QUI SUIT NE CONCERNE QUE mode = "envie" : la famille, les genres',
+  "écartés et le profil donnés plus bas ne restreignent NI `filtres` NI `titre`.",
 ].join("\n");
 
 export function construire(tache: string, params: unknown): Gabarit | null {
@@ -773,7 +780,7 @@ export function construire(tache: string, params: unknown): Gabarit | null {
     return {
       consigne: [
         CONSIGNE_COMMUNE,
-        aiguille ? CONSIGNE_AIGUILLAGE : "",
+        aiguille ? consigneAiguillage(phrase) : "",
         /* LA SEULE TÂCHE QUI A LE DROIT DE POSER UNE QUESTION. `CONSIGNE_COMMUNE`
            dit « Ne pose aucune question » — c'est juste pour les neuf autres
            tâches, qui écrivent des pitchs et des intitulés. On lève la règle
@@ -1283,7 +1290,11 @@ export function valider(tache: string, brut: unknown): Rendu | null {
     const mode = typeof o.mode === "string" ? o.mode.trim().toLowerCase() : "";
     if (mode === "filtres" || mode === "titre") {
       const precis = validerInterprete(o, TACHES.interpreter_recherche);
-      if (precis) return precis;
+      /* Une famille SEULE n'est pas une recherche : « tous les films », annoncé
+         « ✦ Compris », à quelqu'un qui décrivait une envie. */
+      const maigre = precis && precis.filtres &&
+        Object.keys(precis.filtres).every((k) => k === "famille" || k === "genres_et");
+      if (precis && !maigre) return precis;
     }
     if (!Array.isArray(o.titres)) return null;
     if (o.titres.length > 18) return null;

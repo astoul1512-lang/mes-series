@@ -1933,7 +1933,7 @@ Deno.test("C2 — le modèle OpenRouter est celui qui sait faire de la sortie st
 
      `:free` EST UNE CIBLE MOUVANTE : 19 modèles au 14/09, dont 5 déclarent
      `structured_outputs`. Ce cas ne peut donc PAS garantir que le modèle courant
-     est vivant — seul `ia_etages_muets()` (migration 019) le dira, après coup.
+     est vivant — seul `ia_etages_en_panne()` (migration 020) le dira, après coup.
      Il garantit deux choses plus modestes et vérifiables hors ligne : qu'on n'a
      pas repris un mort connu, et que changer ce nom oblige à relire ce pavé. */
   const MORTS: Record<string, string> = {
@@ -3353,4 +3353,26 @@ Deno.test("SPEC-12 : un aiguillage bancal ne jette pas des titres valables", () 
   assertEquals(r.titres!.length, 1);
   assertEquals(r.mode, undefined);
   assertEquals(valider("envie_dialogue", { mode: "filtres", filtres: {}, titres: [] }), null);
+});
+
+Deno.test("SPEC-12 : coupé faute de temps restant n'est pas « ne répond plus »", async () => {
+  const f = faireSemblant({ fournisseurs: null, accelere: 20,
+    lenteurs: { "gemini-flash-lite": 60000, "gemini-flash": 60000 } });
+  try {
+    await servir(requete({ tache: "pourquoi_lui", params: { titre: "Heat" } }));
+    const l = f.journal().filter((x) => x.fournisseur === "gemini-flash")[0];
+    assertEquals(l.statut, 8);
+    assertEquals(f.journal()[0].statut, 599, "le léger, lui, a eu tout son temps");
+  } finally { f.rendre(); }
+});
+
+Deno.test("SPEC-12 : la phrase à classer est donnée AVANT « ce qui suit ne concerne que l'envie »", () => {
+  const c = construire("envie_dialogue", ENVIE({}))!.consigne;
+  const i = c.indexOf("Will Smith", c.indexOf("LA PHRASE DE LA PERSONNE"));
+  assert(i > 0 && i < c.indexOf("TOUT CE QUI SUIT"));
+});
+
+Deno.test("SPEC-12 : une famille seule n'est pas une recherche", () => {
+  assertEquals(valider("envie_dialogue",
+    { mode: "filtres", filtres: { famille: "film" }, titres: [] }), null);
 });

@@ -468,6 +468,7 @@ function extraire(gemini: boolean, d: unknown): unknown {
      4xx   le code du fournisseur tel quel (429 = rationné, voir plus bas)
      5xx   le code du fournisseur tel quel
      599   délai dépassé ou réseau coupé (notre minuteur, pas le leur)
+     8     coupé AVANT son délai normal, faute de temps restant (SPEC-12)
        0   clé absente — l'étage est sauté sans appel
        1   réponse reçue mais invalide (`valider` a dit non)
        2   compteur local plein — l'étage est sauté sans appel
@@ -750,8 +751,13 @@ async function servirAccepte(req: Request, cors: Record<string, string>): Promis
 
   // Relie entre elles les lignes de CETTE demande (voir `journaliser`).
   const demande = crypto.randomUUID();
-  const noter = (f: string | null, ok: boolean, statut: number, ms: number) =>
-    journaliser(tache, f, ok, statut, ms, demande);
+  // `rate` : un étage APPELÉ n'a rien livré de bon — la seule chose qui vaille un
+  // diagnostic. Une réponse invalide (1) en est, un étage sauté non.
+  let rate = false;
+  const noter = (f: string | null, ok: boolean, statut: number, ms: number) => {
+    if (!ok && (statut < 2 || statut === 4 || statut >= 100)) rate = true;
+    return journaliser(tache, f, ok, statut, ms, demande);
+  };
 
   const gabarit = construire(tache, corps.params);
   // Des paramètres inexploitables ne sont pas une erreur du client : ils
@@ -1003,13 +1009,11 @@ async function servirAccepte(req: Request, cors: Record<string, string>): Promis
        le suivant n'existe que dans la configuration. */
     const reste = budgetTempsMs - (Date.now() - debut);
     const auDepart = !!premierEtage && f.modele === premierEtage.modele;
-    const r = await appeler(
-      f, gabarit.consigne, gabarit.schema,
-      Math.max(plancher, auDepart
-        ? Math.min(tempsDepart, reste - duree(conf.reserve ?? 0))
-        : Math.min(tempsAppel, reste)),
-      conf.jetons ?? MAX_JETONS_SORTIE,
-    );
+    const delai = Math.max(plancher, auDepart
+      ? Math.min(tempsDepart, reste - duree(conf.reserve ?? 0))
+      : Math.min(tempsAppel, reste));
+    const r = await appeler(f, gabarit.consigne, gabarit.schema, delai,
+      conf.jetons ?? MAX_JETONS_SORTIE);
 
     if (r.ok) {
       const propre = valider(tache, r.brut);
@@ -1021,7 +1025,12 @@ async function servirAccepte(req: Request, cors: Record<string, string>): Promis
       return { malformee: true };
     }
 
-    await noter(f.nom, false, r.statut, Date.now() - departEtage);
+    /* SPEC-12 — LE CODE 8 : COUPÉ PAR NOTRE MONTRE. Un modèle fort appelé en
+       second avec trois secondes devant lui n'est pas « muet » : cinq escalades
+       pressées auraient fait sonner « gemini-flash ne répond plus ». Le 599 reste
+       réservé à qui a eu tout son temps. */
+    const presse = r.statut === 599 && !auDepart && delai < tempsAppel;
+    await noter(f.nom, false, presse ? 8 : r.statut, Date.now() - departEtage);
     /* Un 429 est une SATURATION — le fournisseur va bien, il nous rationne.
        Tout le reste est une PANNE, y compris la réponse tronquée (statut 4) :
        le fournisseur a beau avoir consommé des jetons, il n'a rien livré. */
@@ -1175,7 +1184,7 @@ async function servirAccepte(req: Request, cors: Record<string, string>): Promis
        coûter à la requête qui vient de réussir. */
     await signalerRetour();
     // La demande a abouti, mais un étage est tombé en route : est-il mort ?
-    if (echecs.panne > 0) await diagnostiquer();
+    if (rate) await diagnostiquer();
     return json(corpsRep, 200, cors);
   }
 
