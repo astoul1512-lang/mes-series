@@ -289,7 +289,8 @@ async function decor(nav){
 
   /* ---- 2 bis. PRÈS DU BAS DE MON PROFIL — le cas que A8 a rendu nécessaire.
 
-     `content-visibility:auto` sur `.pcard` fait annoncer au navigateur une
+     `content-visibility:auto` sur les cartes (sur `.pcard` à l'époque, sur
+     l'affiche seule depuis le 25/12) fait annoncer au navigateur une
      hauteur ESTIMÉE pour les cartes jamais encore peintes. Premier essai du
      correctif, avec une estimation posée à vue : la page annonçait 9 972 px au
      lieu de 10 517, soit 545 px de moins. Une position restaurée dans ces
