@@ -17,7 +17,7 @@
 --     mais LE COMPTEUR DU BUDGET GLOBAL DU JOUR — le remettre à zéro rouvrait
 --     mille requêtes sur un palier gratuit partagé ;
 --   · elle appelait `ia_menage()`, qui purge pour de bon le journal et les
---     budgets au-delà de soixante jours ;
+--     budgets au-delà de leur durée de garde ;
 --   · et l'INSTALL.md du même commit recommandait de la lancer sur la base de
 --     production en affirmant l'inverse.
 --
@@ -322,25 +322,25 @@ begin
   set local timezone = 'UTC';
 
   -- ==========================================================================
-  -- LE MÉNAGE — soixante jours, ET LA BORNE EST TESTÉE
+  -- LE MÉNAGE — CENT QUATRE-VINGTS JOURS DEPUIS LA 020, ET LA BORNE EST TESTÉE
   --
   -- Mutation visée : un ménage à 5 jours passait, parce que le fichier
   -- d'origine ne posait que des lignes à −90 et à 0 — ce qui ne distingue pas
   -- 60 de n'importe quelle valeur entre 1 et 89.
   -- ==========================================================================
   insert into public.ia_journal (jour, tache, fournisseur, ok, statut, duree_ms)
-  values ((now() at time zone 'utc')::date - 61, 'pitch_jour', 'test-menage', false, 429, 10),
-         ((now() at time zone 'utc')::date - 59, 'pitch_jour', 'test-menage', true,  200, 10),
+  values ((now() at time zone 'utc')::date - 181, 'pitch_jour', 'test-menage', false, 429, 10),
+         ((now() at time zone 'utc')::date - 179, 'pitch_jour', 'test-menage', true,  200, 10),
          ((now() at time zone 'utc')::date,      'pitch_jour', 'test-menage', true,  200, 10);
   perform public.ia_menage();
   select count(*) into n from public.ia_journal where fournisseur = 'test-menage';
   if n <> 2 then
-    raise exception 'ménage : % lignes gardées au lieu de 2 — la borne des 60 jours a bougé', n;
+    raise exception 'ménage : % lignes gardées au lieu de 2 — la borne des 180 jours a bougé (la 020 est-elle jouée ?)', n;
   end if;
   if exists (select 1 from public.ia_journal
               where fournisseur = 'test-menage'
-                and jour < (now() at time zone 'utc')::date - 60) then
-    raise exception 'ménage : une ligne de plus de 60 jours a survécu';
+                and jour < (now() at time zone 'utc')::date - 180) then
+    raise exception 'ménage : une ligne de plus de 180 jours a survécu';
   end if;
 
   -- ==========================================================================

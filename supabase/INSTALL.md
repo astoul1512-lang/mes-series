@@ -546,7 +546,7 @@ redéploiement :
 
 ```sql
 update public.ia_fournisseurs
-   set modele = 'nex-agi/nex-n2.5-mini:free', maj = now()
+   set modele = 'z-ai/glm-5.3:free', maj = now()
  where nom = 'openrouter';
 ```
 
@@ -554,21 +554,38 @@ update public.ia_fournisseurs
 injoignable — sinon le repli réintroduit la panne. Un cas d'`index.test.ts`
 tient la liste noire des modèles déjà morts et tombe si l'un revient.)
 
-### Un étage peut mourir sans que rien ne le dise — la requête qui le voit
+### Une panne partielle se voit — la sonde, les deux règles, l'alerte (SPEC-12)
 
-L'alerte de la migration 018 ne parle que si **personne** ne répond : un seul
-étage mort est invisible par conception, et c'est ce qui a coûté trois semaines.
-La migration 019 ajoute le moyen de constater :
+L'alerte de la migration 018 ne parle que si **personne** ne répond. La 019 avait
+ajouté `ia_etages_muets()`, qui demandait trois essais en trois jours : l'app fait
+une centaine d'appels par mois, donc elle rendait « tout va bien » devant trois
+étages morts. La **020** la remplace :
 
 ```sql
-select * from public.ia_etages_muets();     -- aucune ligne = tout va bien
+select * from public.ia_etages_en_panne();   -- aucune ligne = tout va bien
+select * from public.ia_taches_en_echec();
+select * from public.ia_pannes;              -- ce qui a déjà sonné
 ```
 
-Une ligne veut dire : cet étage a été essayé au moins 3 fois en 3 jours et n'a
-**jamais** abouti. La colonne `statut_frequent` dit quoi faire —
-`404` modèle retiré · `400` pas de sortie structurée · `0` clé absente ·
-`429` quota · `599` ne répond pas. Les trois premiers se réparent **sans écrire
-une ligne de code**.
+- **Étage** : ses 5 derniers appels réels ont échoué, ou les 2 derniers si
+  l'erreur est définitive (`0` clé absente, `400`, `401`, `403`, `404`).
+- **Tâche** : moins de 5 de ses 10 dernières demandes ont abouti.
+- **Alerte** : une notification par panne, sur l'appareil de `IA_ALERTE_UID`.
+
+`404` modèle retiré · `400` pas de sortie structurée · `0` clé absente · `429`
+quota · `599` trop lent.
+
+**La sonde** appelle chaque étage une fois par semaine (lundi, 5 h 17 UTC). Pour
+la lancer tout de suite, puis lire le résultat une minute après :
+
+```sql
+select public.declencher_sonde_ia();
+```
+
+```sql
+select fournisseur, statut, duree_ms from public.ia_journal
+ where tache = 'sonde' order by id desc limit 5;
+```
 
 Son complément, pour ne pas confondre « en bonne santé » et « jamais sollicité » :
 
@@ -603,7 +620,7 @@ select jour, fournisseur, statut, count(*) as n, round(avg(duree_ms)) as ms
 ```
 
 Il ne contient ni prompt, ni réponse, ni identifiant de personne — un test fige
-la liste exacte des cinq champs écrits, pour qu'on ne puisse pas en ajouter un
+la liste exacte des six champs écrits, pour qu'on ne puisse pas en ajouter un
 par distraction. `duree_ms` est la durée de l'ÉTAGE, pas de la requête : la
 moyenne par fournisseur ci-dessus est donc lisible telle quelle (elle ne l'était
 pas avant le 10/08 — elle cumulait les étages précédents). Les plafonds, eux, sont dans `functions/ia/config.ts`
@@ -670,8 +687,8 @@ disparaîtra sous aucun modèle.
 ### Le ménage
 
 `ia_journal` et `ia_budget_jour` ne font que grossir, et la seconde porte des
-identifiants. La migration installe `public.ia_menage()`, qui garde soixante
-jours. À appeler de temps en temps, ou à greffer sur le planificateur de `005` :
+identifiants. La migration installe `public.ia_menage()`, qui garde cent
+quatre-vingts jours de journal (020) et soixante jours de budgets. À appeler de temps en temps, ou à greffer sur le planificateur de `005` :
 
 ```sql
 select public.ia_menage();
