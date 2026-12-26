@@ -711,6 +711,18 @@ export const TIMEOUT_REQUETE_MS = 10000;
 export const MAX_ETAGES_APPELES = 3;
 
 // ---------------------------------------------------------------------------
+// UNE SURCHARGE RAPIDE N'ÉCARTE PAS LA SECONDE CLÉ — 26/12/2026
+//
+// Première sonde en production : `gemini-flash-lite` refusé (503) en 845 ms,
+// `gemini-flash-lite-2` servi en 1 490 ms au même instant. Le garde-fou 1
+// (« jamais deux fois le même modèle après une panne ») aurait sauté le seul
+// étage qui répondait. Sa raison — ne pas repayer huit secondes de silence — ne
+// vaut pas pour un refus immédiat.
+// Trois secondes : au-delà (3 119 et 8 942 ms relevés aussi), rejouer mangerait
+// le temps du modèle suivant quand un doigt attend.
+export const SURCHARGE_RAPIDE_MS = 3000;
+
+// ---------------------------------------------------------------------------
 // LE PLANCHER D'UN ÉTAGE — RETOUR-12 (13/09/2026)
 //
 // Depuis que le délai d'un appel est borné par ce qu'il reste du budget, un
