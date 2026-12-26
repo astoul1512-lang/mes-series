@@ -281,6 +281,7 @@ function texteIAAcceptable(s, maxlong){
    écran ne tombe pas parce qu'une phrase d'agrément n'est pas venue. */
 async function appelIA(tache, params){
   if(!iaJoignable()) return null;
+  tenirVerrouIA();
   try{
     const d = await sbFetch('/functions/v1/ia', {
       method: 'POST',
@@ -372,7 +373,10 @@ let iaLotEnCours = false;
    éternel, et le lot ne se ferait plus jamais. Une minute suffit largement —
    deux requêtes bornées à huit secondes chacune côté serveur. */
 const IA_VERROU_CLE = 'ms.ia.verrou.v1';
-const IA_VERROU_MS = 60000;
+/* SPEC-12 (25/12/2026) — 60 → 90 s : la composition d'une famille peut maintenant
+   occuper le relais trente secondes, plus la vérification TMDB. Un verrou qui
+   expire avant le travail qu'il protège laisse un second onglet le refaire. */
+const IA_VERROU_MS = 90000;
 
 function prendreVerrouIA(){
   try{
@@ -381,6 +385,13 @@ function prendreVerrouIA(){
     localStorage.setItem(IA_VERROU_CLE, String(Date.now()));
     return true;
   }catch(e){ return true; }   // pas de stockage : on ne bloque pas le lot
+}
+/* SPEC-12 — LE VERROU SE RENOUVELLE À CHAQUE REQUÊTE. Le lot du jour en enchaîne
+   jusqu'à neuf, et chacune a maintenant droit à vingt secondes : aucune durée
+   fixe ne couvre ça sans bloquer longtemps un onglet fermé en route. */
+function tenirVerrouIA(){
+  if(!iaLotEnCours && !compoEnCoursIA) return;
+  try{ localStorage.setItem(IA_VERROU_CLE, String(Date.now())); }catch(e){}
 }
 function rendreVerrouIA(){
   try{ localStorage.removeItem(IA_VERROU_CLE); }catch(e){}
@@ -2404,14 +2415,21 @@ function resumeComprisIA(d){
   return bouts.slice(0, 5).join(' · ');
 }
 
-async function interpreterRechercheIA(phrase){
+/* SPEC-12 (25/12/2026) — `opts.secours` : l'appelant est l'aiguillage de la barre
+   ✦, qui a déjà essayé l'autre mode. Rien compris ne se dit donc plus par un
+   message (« Pas compris ») au-dessus d'un écran resté tel quel : on passe à la
+   recherche de texte. Rend `true` si quelque chose a été posé à l'écran. */
+async function interpreterRechercheIA(phrase, opts){
+  const secours = !!(opts && opts.secours);
+  // Appelé seul (SPEC-11), il n'a pas de rival : toujours vivant.
+  const vivante = (opts && opts.vivante) || (()=> true);
   const q = String(phrase == null ? '' : phrase).trim();
   if(!q) return;
   /* Le mode ✦ ne s'allume pas sans l'interrupteur, mais le chemin
      programmatique existe : on rend alors la recherche de texte, pas un écran
      muet. */
   if(typeof iaActive !== 'function' || !iaActive('recherche')) return repliTexteIA(q);
-  if(interpEnCoursIA) return;
+  if(interpEnCoursIA && !secours) return;
   interpEnCoursIA = true;
   try{
     const cle = q.toLowerCase();
@@ -2437,10 +2455,12 @@ async function interpreterRechercheIA(phrase){
       if(cles.length >= IA_PHRASE_CACHE_MAX) delete iaPhraseCache[cles[0]];
       iaPhraseCache[cle] = d || null;
     }
+    if(!vivante()) return;                 // la personne est passée à autre chose
     if(!d || (d.mode !== 'filtres' && d.mode !== 'titre')){
       /* LE COMPORTEMENT D'AUJOURD'HUI, À L'IDENTIQUE : c'est mot pour mot ce
          que `traduireEnvieIA` dit quand le relais ne rend rien d'exploitable.
          Aucune pilule fantôme, aucun résultat modifié. */
+      if(secours) return repliTexteIA(q);
       toast('✦ Pas compris — décris un genre, une époque, une durée…');
       return;
     }
@@ -2450,9 +2470,15 @@ async function interpreterRechercheIA(phrase){
        `/search/multi`. C'est du temps que la personne voit passer, et il est
        maintenant justifié au lieu d'être subi. */
     if(typeof poserStatutIA === 'function') poserStatutIA('compris', resumeComprisIA(d));
-    if(d.mode === 'titre') return await poserCandidatsIA(q, d.titres || []);
-    return await poserFiltresIA(d.filtres || {});
+    if(d.mode === 'titre'){
+      if(await poserCandidatsIA(q, d.titres || [], secours ? opts : null)) return true;
+      return vivante() ? repliTexteIA(q) : undefined;
+    }
+    if(await poserFiltresIA(d.filtres || {}, secours ? opts : null)) return true;
+    if(secours && vivante()) repliTexteIA(q);
   }catch(e){
+    if(!vivante()) return;
+    if(secours) return repliTexteIA(q);
     toast('✦ Pas compris — décris un genre, une époque, une durée…');
   }finally{
     interpEnCoursIA = false;
@@ -2461,7 +2487,7 @@ async function interpreterRechercheIA(phrase){
        elle laisse la place au message d'erreur habituel (le `toast` ci-dessus),
        et le liseré s'arrête dans tous les cas : un échec ne doit pas laisser la
        barre courir indéfiniment. */
-    if(typeof effacerStatutIA === 'function') effacerStatutIA();
+    if(vivante() && typeof effacerStatutIA === 'function') effacerStatutIA();
   }
 }
 
@@ -2475,7 +2501,7 @@ function repliTexteIA(q){
   r.envie = false;
   r.q = q;
   r.candIA = null;
-  if(typeof render === 'function') render();
+  rendreSiRechIA();
   if(typeof lancerTitre === 'function') lancerTitre(true);
 }
 
@@ -2504,8 +2530,33 @@ function plateDeCleIA(cle){
   return trouve ? trouve.id : null;
 }
 
-async function poserFiltresIA(f){
+/* Vider la barre — SAUF ce que la personne a tapé pendant l'attente : si le champ
+   ne contient plus la phrase validée, c'est la suivante, et elle est à elle. */
+function viderBarreIA(opts){
   const r = etatRech();
+  if(!opts || String(r.q || '').trim() === opts.phrase) r.q = '';
+  r.qtitres = []; r.qgens = []; r.qerr = '';
+}
+/* La réponse peut arriver sur un AUTRE écran : l'état se pose, l'écran que la
+   personne regarde ne bouge pas. */
+function rendreSiRechIA(){
+  if(typeof render !== 'function' || (typeof view !== 'undefined' && view !== 'search')) return;
+  /* `render` refait la barre : quelqu'un qui tape la phrase suivante perdait le
+     curseur, donc le clavier. On ne le rend que s'il écrivait vraiment. */
+  const a = document.activeElement;
+  const ici = a && a.id === 'q' && a.value ? a.selectionStart : null;
+  render();
+  const i = ici === null ? null : document.getElementById('q');
+  if(i && i.value){ i.focus(); try{ i.setSelectionRange(ici, ici); }catch(e){} }
+}
+
+/* Rend `true` si l'écran montre ce qui a été compris. `opts` vient de la barre ✦
+   (SPEC-12) : `vivante()` dit si la demande est encore la sienne, `phrase` est ce
+   qui avait été validé. Avec `opts`, un échec ne se raconte pas : l'appelant a un
+   autre recours, et la phrase doit lui rester. */
+async function poserFiltresIA(f, opts){
+  const r = etatRech();
+  const muet = !!opts;
   /* Les personnes d'abord, parce que ce sont les seules qui coûtent du réseau :
      si aucune ne se résout et que rien d'autre n'a été compris, on le dira
      avant d'avoir touché à l'écran. */
@@ -2534,15 +2585,31 @@ async function poserFiltresIA(f){
   if(f.duree) criteres.push({ cle:'duree', val:f.duree });
   if(f.note_mini) criteres.push({ cle:'note', val:f.note_mini });
 
+  /* SPEC-12 — RIEN À POSER : on sort AVANT d'avoir vidé la barre. Une personne
+     introuvable toute seule passait par ici, effaçait la phrase, puis disait « Pas
+     compris » sur un champ vide : la phrase était à retaper. */
+  // ✦ éteint, ou autre phrase validée, pendant la résolution : on n'écrit rien.
+  if(opts && !opts.vivante()) return false;
+  /* Les plateformes se résolvent AVANT la garde : une plateforme non déclarée
+     (« un truc sur ADN ») ne pose rien, et vidait pourtant la barre. */
+  const plates = (f.plateformes || []).map(plateDeCleIA).filter(x => x != null);
+  /* UNE FAMILLE SEULE N'EST PAS « COMPRIS », depuis la barre ✦ : la personne ou la
+     plateforme demandée n'a pas été retrouvée, et « ✦ Compris » s'affichait
+     au-dessus de tous les films du catalogue. */
+  const maigre = muet && criteres.every(c => c.cle === 'fam') && !gens.length;
+  if((!criteres.length || maigre) && !plates.length){
+    if(!muet) toast('✦ Pas compris — décris un genre, une époque, une durée…');
+    return false;
+  }
+
   /* La phrase du haut redevient des pilules : la garder dans la barre
      laisserait l'écran en mode « recherche de titre » par-dessus. */
-  r.q = ''; r.qtitres = []; r.qgens = []; r.qerr = '';
+  const saisie = r.q;
+  viderBarreIA(opts);
   r.candIA = null;
   let n = appliquerCriteresIA(criteres);
   /* Les plateformes : posées par la mécanique de l'écran, comme le reste. */
-  (f.plateformes || []).forEach(cle=>{
-    const id = plateDeCleIA(cle);
-    if(id == null) return;
+  plates.forEach(id=>{
     if(listeRech('plate').map(String).indexOf(String(id)) < 0){
       poserMotRech('plate', id); n++;
     }
@@ -2557,17 +2624,24 @@ async function poserFiltresIA(f){
      `genreEt` à faux dès qu'il reste moins de deux genres cochés (RETOUR-04
      point 1), donc le poser d'abord reviendrait à ne rien poser du tout. */
   if(f.genres_et === true && listeRech('genre').length >= 2){ r.genreEt = true; n++; }
-  if(!n){
-    toast('✦ Pas compris — décris un genre, une époque, une durée…');
-    return;
+  /* DÉJÀ POSÉ N'EST PAS RATÉ (SPEC-12). Valider deux fois « de l'action » ne pose
+     rien de neuf, et passait pour une incompréhension au-dessus d'une grille
+     juste. Seul un critère que l'écran ne sait vraiment pas dire est un échec. */
+  const deja = plates.length > 0 || criteres.some(c =>
+    listeRech(c.cle).map(String).indexOf(String(c.cle === 'genre' ? IA_GENRES_CLES[c.val] : c.val)) >= 0);
+  if(!n && !deja){
+    r.q = saisie;
+    if(!muet) toast('✦ Pas compris — décris un genre, une époque, une durée…');
+    return false;
   }
   if(typeof relancerRech === 'function') relancerRech();
   /* Le message dit ce qui s'est passé, y compris quand l'écran a bougé plus que
      demandé : « des séries avec Will Smith » a beau être une phrase valable, la
      réponse honnête est une grille de films et la raison. */
-  toast(forceFilm && famDemandee && famDemandee !== 'film'
+  if(typeof view === 'undefined' || view === 'search') toast(forceFilm && famDemandee && famDemandee !== 'film'
     ? '✦ Compris — sur les films : une personne ne se filtre que là'
     : '✦ Compris — 1 requête');
+  return true;
 }
 
 /* « le premier résultat NET », et la définition de « net » est ici, une fois.
@@ -2625,7 +2699,10 @@ async function verifierCandidatIA(t){
            affiche:x.poster_path, date:dateDe(x) };
 }
 
-async function poserCandidatsIA(q, titres){
+/* Rend `true` si une carte est à l'écran. Aucun candidat retrouvé : `false`, et
+   c'est l'APPELANT qui choisit la suite — la recherche de texte (SPEC-11), ou le
+   dialogue d'envie quand c'est l'aiguillage qui s'est trompé (SPEC-12). */
+async function poserCandidatsIA(q, titres, opts){
   const trouves = [];
   for(const t of (titres || []).slice(0, 5)){
     const x = await verifierCandidatIA(t);
@@ -2636,15 +2713,18 @@ async function poserCandidatsIA(q, titres){
      Le modèle a peut-être nommé une œuvre qui n'existe pas, ou la personne
      tapait finalement un titre : dans les deux cas, chercher le texte est la
      chose la plus utile qu'on puisse faire, et elle ne demande rien. */
-  if(!trouves.length) return repliTexteIA(q);
+  if(!trouves.length) return false;
   const r = etatRech();
+  // ✦ éteint, ou autre phrase validée, pendant la vérification : on n'écrit rien.
+  if(opts && !opts.vivante()) return false;
   r.candIA = { phrase:q, liste:trouves };
   /* Le champ se vide, comme en mode `filtres` : sans ça l'écran resterait en
      recherche de titre et la carte ne serait jamais rendue. La grille, elle,
      ne bouge PAS — on n'a rien filtré, on a répondu à une question. */
-  r.q = ''; r.qtitres = []; r.qgens = []; r.qerr = '';
+  viderBarreIA(opts);
   if(typeof peindreRech === 'function') peindreRech();
   else if(typeof render === 'function') render();
+  return true;
 }
 
 /* ===========================================================================
@@ -2796,21 +2876,29 @@ function vignetteEnvieIA(x){
 --------------------------------------------------------------------------- */
 async function etapeEnvieIA(){
   const D = etatRech().envieD;
-  if(!D || envieDialEnCours) return;
+  if(!D || envieDialEnCours === D) return;
 
   const sig = signatureEnvieIA(D.phrase, D.reponses);
   /* ① LE CACHE — et AUCUNE ligne de statut sur ce chemin. Elle naîtrait et
      mourrait dans la même frame : zéro milliseconde à l'écran, donc un
      scintillement (leçon du 01/09, et le précédent exact est le cache de
      phrase d'`interpreterRechercheIA`). */
-  if(Object.prototype.hasOwnProperty.call(envieDialCache, sig))
-    return appliquerEtapeEnvieRech(envieDialCache[sig]);
+  if(Object.prototype.hasOwnProperty.call(envieDialCache, sig)){
+    const c = envieDialCache[sig];
+    if(!c.precis) return appliquerEtapeEnvieRech(c);
+    /* `sansTri` : cet aiguillage-là vient d'échouer. Le resuivre bouclerait sans
+       fin, et sans un appel réseau pour le trahir. */
+    if(!D.sansTri) return await suivreAiguillageIA(D, c.precis, true);
+  }
   /* ② LE PLAFOND — on sert ce qu'on a, sans un mot. Le dialogue se dit fini :
      la grille de la dernière réponse reste, et le fil reste rouvrable. */
   if(D.appels >= ENVIE_MAX_APPELS)
     return appliquerEtapeEnvieRech({ titres:D.titres, question:null, fini:true });
 
-  envieDialEnCours = true;
+  /* SPEC-12 — LE DIALOGUE EN COURS, et non « un dialogue » : un simple booléen
+     refusait la phrase B validée pendant que A était en vol, et la réponse de A
+     s'affichait sous la phrase B. */
+  envieDialEnCours = D;
   const t0 = Date.now();
   try{
     poserStatutIA('lit');
@@ -2831,9 +2919,19 @@ async function etapeEnvieIA(){
       ecartes: genresEcartesBancIA(),
       plateformes: plateformesBancIA()
     };
+    /* SPEC-12 — L'AIGUILLAGE NE SE DEMANDE QU'À L'ENTRÉE, et jamais deux fois
+       pour la même phrase : `sansTri` est posé quand il vient de se tromper. */
+    if(!D.reponses.length && !D.charge && !D.sansTri) envoi.aiguillage = true;
     const d = await appelIA('envie_dialogue', envoi);
     D.appels++;
     if(d) noterRequeteIA();
+    /* Le ✦ éteint, une autre phrase validée : ce dialogue n'est plus à l'écran,
+       sa réponse n'a plus le droit d'y écrire. */
+    if(etatRech().envieD !== D) return;
+    if(envoi.aiguillage && d && (d.mode === 'filtres' || d.mode === 'titre')){
+      envieDialCache[sig] = { precis:d };
+      return await suivreAiguillageIA(D, d);
+    }
     /* ③ RIEN RENDU. Deux cas, et ils ne se traitent pas pareil.
        À LA PREMIÈRE ÉTAPE il n'y a rien à montrer : on quitte le dialogue et on
        rend l'écran de la v118, sans message d'erreur — le socle ne meurt jamais.
@@ -2847,6 +2945,7 @@ async function etapeEnvieIA(){
 
     const mesures = { tmdb:0, proposes:0, tamises:0, ms:0 };
     const res = await resoudreTitresEnvieIA(d.titres, mesures);
+    if(etatRech().envieD !== D) return;    // même garde, après l'attente de TMDB
     /* Le tamis, celui de `suggestions_famille` : déjà vu, écarté, « pas pour
        moi », genres exclus, cadre de la famille. `vus` est NEUF à chaque étape
        — il dédoublonne DANS une grille, il n'interdit pas un titre qu'on avait
@@ -2864,6 +2963,17 @@ async function etapeEnvieIA(){
        mémoire du modèle. Même partage qu'au banc de SPEC-09. */
     mesures.tamises = avant - gardes.length;
     mesures.ms = Date.now() - t0;
+
+    /* SPEC-12 — AUCUN TITRE À MONTRER À L'ENTRÉE, c'est un écran vide avec une
+       question dessus. L'autre mode, puis la recherche de texte. `sansTri` dit
+       que l'autre mode a DÉJÀ été essayé : on ne tourne pas en rond. */
+    if(!gardes.length && !D.charge){
+      if(D.sansTri) return abandonnerDialogueEnvieRech();
+      fermerDialoguePourIA();
+      await interpreterRechercheIA(D.phrase,
+        { secours:true, phrase:D.phrase, vivante:()=> demandeVivanteIA(D) });
+      return;
+    }
 
     /* ④ LE PLAFOND DE QUESTIONS, TENU ICI ET PAS SEULEMENT DEMANDÉ AU MODÈLE.
        Au sixième appel, une question de plus n'aurait aucun appel derrière elle
@@ -2884,14 +2994,66 @@ async function etapeEnvieIA(){
     envieDialCache[sig] = etape;
     appliquerEtapeEnvieRech(etape);
   }catch(e){
+    if(etatRech().envieD !== D) return;
     /* Une étape qui tombe laisse la grille précédente et ferme le dialogue.
        Jamais d'écran de panne sur un chemin d'agrément. */
     if(!D.charge) abandonnerDialogueEnvieRech();
     else appliquerEtapeEnvieRech({ titres:D.titres, question:null, fini:true });
   }finally{
-    envieDialEnCours = false;
-    effacerStatutIA();
+    if(envieDialEnCours === D){ envieDialEnCours = false; effacerStatutIA(); }
   }
+}
+
+/* ---------------------------------------------------------------------------
+   SPEC-12 (25/12/2026) — LA BARRE ✦ FAIT LES DEUX
+
+   « Il faut qu'on garde cette barre IA qui permet de faire des recherches par
+   envie ou par acteur ou par ce qu'on veut » — Adrien. RETOUR-14 avait donné
+   toute la barre à l'envie ; SPEC-11 n'avait plus de déclencheur.
+
+   UN SEUL APPEL DANS LE CAS COURANT : la première étape du dialogue dit ce
+   qu'est la phrase ET répond. Quand c'est une recherche précise, on referme le
+   dialogue (il n'a encore rien montré) et on pose ce qui est arrivé, par le code
+   de SPEC-11, tel quel : personnes résolues, B3, carte « C'est celui-là ? ».
+
+   S'IL SE TROMPE — personne introuvable, œuvre qui n'existe pas — on revient au
+   dialogue, sans aiguillage cette fois : deux appels au plus avant l'écran. Et
+   si lui non plus ne rend rien, la recherche de texte.
+--------------------------------------------------------------------------- */
+function fermerDialoguePourIA(){
+  etatRech().envieD = null;
+  /* `render` et pas `peindreRech` : la barre vit dans le `<header>`, que
+     `peindreRech` ne réécrit jamais (leçon du 25/10). */
+  rendreSiRechIA();
+}
+
+/* LE NUMÉRO DE LA DEMANDE EN COURS. Comparer `envieD` ne suffit plus : pendant
+   qu'on pose des filtres ou qu'on vérifie un titre, il n'y a plus de dialogue à
+   comparer, et une réponse périmée réécrivait la phrase d'avant par-dessus celle
+   qu'on venait de valider. Tout geste qui change de demande avance le numéro. */
+let demandeRechIA = 0;
+function perimerDemandeIA(){ return ++demandeRechIA; }
+function demandeVivanteIA(D){ return D.jeton === demandeRechIA; }
+
+async function suivreAiguillageIA(D, d, duCache){
+  // Depuis le cache, pas de ligne d'état : elle naîtrait et mourrait aussitôt.
+  if(!duCache) poserStatutIA('compris', resumeComprisIA(d));
+  const r = etatRech();
+  r.envieD = null;
+  const opts = { phrase:D.phrase, vivante:()=> demandeVivanteIA(D) };
+  let pose = false;
+  try{
+    pose = d.mode === 'titre' ? await poserCandidatsIA(D.phrase, d.titres || [], opts)
+                              : await poserFiltresIA(d.filtres || {}, opts);
+  }catch(e){ /* TMDB en panne : le dialogue, puis le texte, prennent la suite */ }
+  /* Pendant la vérification TMDB, la personne a pu valider autre chose. */
+  if(!demandeVivanteIA(D)) return;
+  if(pose) return rendreSiRechIA();
+  D.sansTri = true;
+  r.envieD = D;
+  rendreSiRechIA();
+  envieDialEnCours = false;             // l'étape suivante est la nôtre
+  await etapeEnvieIA();
 }
 
 /* Le point d'entrée : ✦ allumé, une phrase validée. */
@@ -2904,6 +3066,7 @@ async function demarrerDialogueEnvieIA(phrase){
      un écran muet. */
   if(typeof iaActive !== 'function' || !iaActive('recherche')) return repliTexteIA(q);
   ouvrirDialogueEnvieRech(q);
+  etatRech().envieD.jeton = perimerDemandeIA();
   await etapeEnvieIA();
 }
 
@@ -2912,7 +3075,7 @@ async function demarrerDialogueEnvieIA(phrase){
    ou accompagné ? », ni pour le modèle, ni dans le fil à l'écran. */
 async function repondreEnvieIA(valeur){
   const D = etatRech().envieD;
-  if(!D || !D.question || envieDialEnCours) return;
+  if(!D || !D.question || envieDialEnCours === D) return;
   const v = String(valeur == null ? '' : valeur).trim().slice(0, 60);
   if(!v) return;
   D.reponses.push({ q:D.question.texte, r:v });
@@ -2931,7 +3094,7 @@ async function repondreEnvieIA(valeur){
    cache de signature — c'est le cas que la spec demande de vérifier. */
 async function rouvrirEnvieIA(i){
   const D = etatRech().envieD;
-  if(!D || envieDialEnCours) return;
+  if(!D || envieDialEnCours === D) return;
   D.reponses = D.reponses.slice(0, Math.max(0, Math.min(i | 0, D.reponses.length)));
   D.question = null;
   D.fini = false;

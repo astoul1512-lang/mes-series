@@ -13,7 +13,7 @@
 //      réponse invalide n'est pas réessayée — elle devient un mode dégradé
 //      silencieux. Réessayer serait payer deux fois pour la même erreur.
 
-import { TACHES } from "./config.ts";
+import { TACHES, type Tache } from "./config.ts";
 
 // ---------------------------------------------------------------------------
 // §0.4 — LA RÈGLE QUI NE SE NÉGOCIE PAS
@@ -270,6 +270,20 @@ const SCHEMA_ENVIE = {
   required: ["titres"],
 };
 
+/* SPEC-12 (25/12/2026) — LA PREMIÈRE ÉTAPE SAIT AUSSI AIGUILLER. Le schéma de
+   l'envie, plus `mode` et les `filtres` de l'interprète. Il ne sert qu'à la
+   PREMIÈRE étape, et seulement si l'app dit savoir lire la réponse. Fonction et
+   non constante : `SCHEMA_INTERPRETE` est déclaré plus bas dans ce fichier. */
+const schemaEnvieAiguillee = () => ({
+  type: "object",
+  properties: {
+    mode: { type: "string" },
+    ...SCHEMA_ENVIE.properties,
+    filtres: SCHEMA_INTERPRETE.properties.filtres,
+  },
+  required: ["mode", "titres"],
+});
+
 /* ---------------------------------------------------------------------------
    SPEC-09 LOT 1 — RANGER *ET* ÉCARTER (01/09/2026)
 
@@ -432,6 +446,54 @@ const SCHEMA_AMBIANCE = {
 export function tacheConnue(tache: unknown): tache is string {
   return typeof tache === "string" && Object.prototype.hasOwnProperty.call(TACHES, tache);
 }
+
+/* ---------------------------------------------------------------------------
+   SPEC-12 (25/12/2026) — ENVIE, CRITÈRES, OU UNE ŒUVRE PRÉCISE ?
+
+   Adrien veut les deux recherches derrière UN geste : « par envie ou par acteur
+   ou par ce qu'on veut ». C'est le modèle qui tranche, et non une règle locale :
+   « un film avec un braquage » et « un film avec Will Smith » ont la même forme,
+   il faut savoir qui est Will Smith pour les séparer.
+
+   DANS LE DOUTE, L'ENVIE — l'inverse d'`interpreter_recherche`. C'est le mode
+   qui affiche toujours quelque chose, et celui d'aujourd'hui.
+--------------------------------------------------------------------------- */
+/* LA PHRASE EST DONNÉE ICI, EN TÊTE. Elle n'arrivait qu'à la toute fin, sous une
+   ligne disant que « la suite ne concerne que l'envie » : le modèle devait donc
+   classer une phrase qu'on venait de déclarer hors sujet. */
+const consigneAiguillage = (phrase: string) => [
+  "",
+  "LA PHRASE DE LA PERSONNE : " + phrase,
+  "",
+  "D'ABORD, dis dans `mode` ce que la personne demande. Un seul des trois :",
+  "",
+  'mode = "filtres" — la phrase donne des CRITÈRES NETS et rien d\'autre : une',
+  "personne au générique, un ou plusieurs genres NOMMÉS, une époque, une durée,",
+  "un pays, une note, une plateforme (« un film d'action avec Will Smith »,",
+  "« un film d'action et d'aventure »). Remplis `filtres`, rends `titres` VIDE",
+  "et pas de `question`.",
+  "  · `genres_et` : VRAI si les genres sont demandés ENSEMBLE (« action ET",
+  "    aventure »), FAUX au choix (« action OU aventure »).",
+  "  · `personnes` : trois noms au plus, écrits normalement.",
+  "",
+  'mode = "titre" — la phrase DÉCRIT UNE ŒUVRE PRÉCISE sans la nommer : une',
+  "intrigue, une scène, un personnage (« le film où un acteur connu joue un",
+  "courtier qui se drogue »). Une personne citée pour ce que fait son",
+  "PERSONNAGE, c'est ce mode. Mets dans `titres` de UN à CINQ candidats, du plus",
+  "probable au moins probable, et pas de `question`. Chacun porte son `nom`",
+  "exact, son `annee`, et son `media` : « film » ou « serie », rien d'autre.",
+  "",
+  'mode = "envie" — tout le reste : une humeur, une ambiance, une envie floue',
+  "(« un petit film cool sans prise de tête »). DANS LE DOUTE, C'EST CE MODE.",
+  "",
+  "Les valeurs permises dans `filtres`, et aucune autre :",
+  VOCABULAIRE_CRITERES,
+  "  plateformes : " + PLATEFORMES_PERMISES.join(" | "),
+  "(`famille` prend les valeurs de `fam`, `note_mini` celles de `note`.)",
+  "",
+  'TOUT CE QUI SUIT NE CONCERNE QUE mode = "envie" : la famille, les genres',
+  "écartés et le profil donnés plus bas ne restreignent NI `filtres` NI `titre`.",
+].join("\n");
 
 export function construire(tache: string, params: unknown): Gabarit | null {
   if (!tacheConnue(tache)) return null;
@@ -710,9 +772,15 @@ export function construire(tache: string, params: unknown): Gabarit | null {
                      : famille === "serie" ? "des séries (hors animation asiatique)"
                      : famille === "anime" ? "des animés (animation japonaise, chinoise ou coréenne)"
                      : "des films ET des séries";
+    /* SPEC-12 — ON N'AIGUILLE QU'À L'ENTRÉE. Une fois le dialogue engagé, la
+       phrase est comprise : reproposer des filtres au milieu ferait changer
+       d'écran quelqu'un qui vient de répondre à une question. Et seulement si
+       l'app le DEMANDE : une version d'avant la v121 ne sait pas lire `mode`. */
+    const aiguille = p.aiguillage === true && !fil.length && !deja.length;
     return {
       consigne: [
         CONSIGNE_COMMUNE,
+        aiguille ? consigneAiguillage(phrase) : "",
         /* LA SEULE TÂCHE QUI A LE DROIT DE POSER UNE QUESTION. `CONSIGNE_COMMUNE`
            dit « Ne pose aucune question » — c'est juste pour les neuf autres
            tâches, qui écrivent des pitchs et des intitulés. On lève la règle
@@ -775,7 +843,7 @@ export function construire(tache: string, params: unknown): Gabarit | null {
         "",
         "SON ENVIE, DANS SES MOTS : " + phrase,
       ].filter(Boolean).join("\n"),
-      schema: SCHEMA_ENVIE,
+      schema: aiguille ? schemaEnvieAiguillee() : SCHEMA_ENVIE,
     };
   }
 
@@ -962,6 +1030,101 @@ export function meriteEscalade(tache: string, propre: unknown): boolean {
   return false;
 }
 
+/* Les deux formes `filtres` et `titre`, validées en UN endroit : SPEC-12 les fait
+   aussi rendre par `envie_dialogue`, et deux listes blanches qui décrivent la
+   même sortie finissent par diverger. */
+function validerInterprete(o: Record<string, unknown>, t: Tache): Rendu | null {
+  const mode = typeof o.mode === "string" ? o.mode.trim().toLowerCase() : "";
+  if (mode !== "filtres" && mode !== "titre") return null;
+
+  if (mode === "titre") {
+    /* Mêmes bornes que `suggestions_famille`, et pour la même raison : ce
+       sont des NOMS D'ŒUVRES, pas des phrases — ils n'ont donc pas à passer
+       le motif §0.4, qui refuserait « Tu ne tueras point ». Le client les
+       vérifie sur `/search/multi` avant d'en afficher un seul. */
+    if (!Array.isArray(o.titres)) return null;
+    if (o.titres.length > t.maxtitres) return null;
+    const titres: TitreIA[] = [];
+    const vus: Record<string, boolean> = {};
+    for (const x of o.titres) {
+      if (!x || typeof x !== "object" || Array.isArray(x)) continue;
+      const to = x as Record<string, unknown>;
+      const nom = typeof to.nom === "string"
+        ? to.nom.replace(/\s+/g, " ").trim().slice(0, t.maxlong) : "";
+      if (!nom) continue;
+      const media = typeof to.media === "string" ? to.media.trim().toLowerCase() : "";
+      if (media !== "film" && media !== "serie") continue;
+      const cle = media + ":" + nom.toLowerCase();
+      if (vus[cle]) continue;
+      vus[cle] = true;
+      const out: TitreIA = { nom, media };
+      const an = typeof to.annee === "number" ? Math.trunc(to.annee) : NaN;
+      if (isFinite(an) && an >= 1900 && an <= 2100) out.annee = an;
+      titres.push(out);
+    }
+    return titres.length ? { mode: "titre", titres } : null;
+  }
+
+  /* Mode `filtres`. Chaque champ est confronté à son vocabulaire fermé ; ce
+     qui n'y est pas TOMBE, sans faire tomber le reste — c'est l'arbitrage
+     d'`envie_phrase`, et il vaut ici pour la même raison : un critère faux en
+     moins laisse une recherche plus large, un rejet total laisse la personne
+     devant un écran muet alors que la requête est payée. */
+  const f = (o.filtres && typeof o.filtres === "object" && !Array.isArray(o.filtres))
+    ? o.filtres as Record<string, unknown> : {};
+  const out: FiltresIA = {};
+  const un = (v: unknown, permis: string[]): string | null => {
+    const s2 = typeof v === "string" ? v.trim().toLowerCase() : "";
+    return permis.indexOf(s2) >= 0 ? s2 : null;
+  };
+  const famille = un(f.famille, CRITERES_PERMIS.fam);
+  if (famille) out.famille = famille;
+  const origine = un(f.origine, CRITERES_PERMIS.origine);
+  if (origine) out.origine = origine;
+  const epoque = un(f.epoque, CRITERES_PERMIS.epoque);
+  if (epoque) out.epoque = epoque;
+  const duree = un(f.duree, CRITERES_PERMIS.duree);
+  if (duree) out.duree = duree;
+  const note = un(f.note_mini, CRITERES_PERMIS.note);
+  if (note) out.note_mini = note;
+
+  if (Array.isArray(f.genres)) {
+    const g: string[] = [];
+    for (const x of f.genres.slice(0, 20)) {
+      const v = un(x, CRITERES_PERMIS.genre);
+      if (v && g.indexOf(v) < 0) g.push(v);
+      if (g.length >= 5) break;
+    }
+    if (g.length) out.genres = g;
+  }
+  if (Array.isArray(f.plateformes)) {
+    const pl: string[] = [];
+    for (const x of f.plateformes.slice(0, 20)) {
+      const v = un(x, PLATEFORMES_PERMISES);
+      if (v && pl.indexOf(v) < 0) pl.push(v);
+      if (pl.length >= 4) break;
+    }
+    if (pl.length) out.plateformes = pl;
+  }
+  if (Array.isArray(f.personnes)) {
+    /* Un nom de personne est du TEXTE LIBRE — le seul de toute cette liste
+       blanche. Il ne peut pas être borné par un vocabulaire, alors il l'est
+       par la longueur et par `texte()`, qui retire adresses, URL et
+       identifiants. Le client, lui, ne garde que ce que `/search/person`
+       reconnaît sans ambiguïté : c'est là qu'est la vraie barrière. */
+    const gens = liste(f.personnes, 3, 60);
+    if (gens.length) out.personnes = gens;
+  }
+  if (f.genres_et === true && (out.genres || []).length >= 2) out.genres_et = true;
+
+  /* `genres_et` seul ne veut rien dire : si rien d'autre n'a été reconnu, la
+     réponse est vide, et vide veut dire « je n'ai pas compris ». */
+  const utiles = ["famille", "genres", "personnes", "origine", "epoque", "duree",
+                  "note_mini", "plateformes"];
+  if (!utiles.some((k) => (out as Record<string, unknown>)[k] !== undefined)) return null;
+  return { mode: "filtres", filtres: out };
+}
+
 export function valider(tache: string, brut: unknown): Rendu | null {
   if (!tacheConnue(tache)) return null;
   const t = TACHES[tache];
@@ -1060,97 +1223,7 @@ export function valider(tache: string, brut: unknown): Rendu | null {
     return ecartes.length ? { ordre, ecartes } : { ordre };
   }
 
-  if (tache === "interpreter_recherche") {
-    const mode = typeof o.mode === "string" ? o.mode.trim().toLowerCase() : "";
-    if (mode !== "filtres" && mode !== "titre") return null;
-
-    if (mode === "titre") {
-      /* Mêmes bornes que `suggestions_famille`, et pour la même raison : ce
-         sont des NOMS D'ŒUVRES, pas des phrases — ils n'ont donc pas à passer
-         le motif §0.4, qui refuserait « Tu ne tueras point ». Le client les
-         vérifie sur `/search/multi` avant d'en afficher un seul. */
-      if (!Array.isArray(o.titres)) return null;
-      if (o.titres.length > t.maxtitres) return null;
-      const titres: TitreIA[] = [];
-      const vus: Record<string, boolean> = {};
-      for (const x of o.titres) {
-        if (!x || typeof x !== "object" || Array.isArray(x)) continue;
-        const to = x as Record<string, unknown>;
-        const nom = typeof to.nom === "string"
-          ? to.nom.replace(/\s+/g, " ").trim().slice(0, t.maxlong) : "";
-        if (!nom) continue;
-        const media = typeof to.media === "string" ? to.media.trim().toLowerCase() : "";
-        if (media !== "film" && media !== "serie") continue;
-        const cle = media + ":" + nom.toLowerCase();
-        if (vus[cle]) continue;
-        vus[cle] = true;
-        const out: TitreIA = { nom, media };
-        const an = typeof to.annee === "number" ? Math.trunc(to.annee) : NaN;
-        if (isFinite(an) && an >= 1900 && an <= 2100) out.annee = an;
-        titres.push(out);
-      }
-      return titres.length ? { mode: "titre", titres } : null;
-    }
-
-    /* Mode `filtres`. Chaque champ est confronté à son vocabulaire fermé ; ce
-       qui n'y est pas TOMBE, sans faire tomber le reste — c'est l'arbitrage
-       d'`envie_phrase`, et il vaut ici pour la même raison : un critère faux en
-       moins laisse une recherche plus large, un rejet total laisse la personne
-       devant un écran muet alors que la requête est payée. */
-    const f = (o.filtres && typeof o.filtres === "object" && !Array.isArray(o.filtres))
-      ? o.filtres as Record<string, unknown> : {};
-    const out: FiltresIA = {};
-    const un = (v: unknown, permis: string[]): string | null => {
-      const s2 = typeof v === "string" ? v.trim().toLowerCase() : "";
-      return permis.indexOf(s2) >= 0 ? s2 : null;
-    };
-    const famille = un(f.famille, CRITERES_PERMIS.fam);
-    if (famille) out.famille = famille;
-    const origine = un(f.origine, CRITERES_PERMIS.origine);
-    if (origine) out.origine = origine;
-    const epoque = un(f.epoque, CRITERES_PERMIS.epoque);
-    if (epoque) out.epoque = epoque;
-    const duree = un(f.duree, CRITERES_PERMIS.duree);
-    if (duree) out.duree = duree;
-    const note = un(f.note_mini, CRITERES_PERMIS.note);
-    if (note) out.note_mini = note;
-
-    if (Array.isArray(f.genres)) {
-      const g: string[] = [];
-      for (const x of f.genres.slice(0, 20)) {
-        const v = un(x, CRITERES_PERMIS.genre);
-        if (v && g.indexOf(v) < 0) g.push(v);
-        if (g.length >= 5) break;
-      }
-      if (g.length) out.genres = g;
-    }
-    if (Array.isArray(f.plateformes)) {
-      const pl: string[] = [];
-      for (const x of f.plateformes.slice(0, 20)) {
-        const v = un(x, PLATEFORMES_PERMISES);
-        if (v && pl.indexOf(v) < 0) pl.push(v);
-        if (pl.length >= 4) break;
-      }
-      if (pl.length) out.plateformes = pl;
-    }
-    if (Array.isArray(f.personnes)) {
-      /* Un nom de personne est du TEXTE LIBRE — le seul de toute cette liste
-         blanche. Il ne peut pas être borné par un vocabulaire, alors il l'est
-         par la longueur et par `texte()`, qui retire adresses, URL et
-         identifiants. Le client, lui, ne garde que ce que `/search/person`
-         reconnaît sans ambiguïté : c'est là qu'est la vraie barrière. */
-      const gens = liste(f.personnes, 3, 60);
-      if (gens.length) out.personnes = gens;
-    }
-    if (f.genres_et === true && (out.genres || []).length >= 2) out.genres_et = true;
-
-    /* `genres_et` seul ne veut rien dire : si rien d'autre n'a été reconnu, la
-       réponse est vide, et vide veut dire « je n'ai pas compris ». */
-    const utiles = ["famille", "genres", "personnes", "origine", "epoque", "duree",
-                    "note_mini", "plateformes"];
-    if (!utiles.some((k) => (out as Record<string, unknown>)[k] !== undefined)) return null;
-    return { mode: "filtres", filtres: out };
-  }
+  if (tache === "interpreter_recherche") return validerInterprete(o, t);
 
   if (tache === "suggestions_famille") {
     /* SPEC-09 lot 0 — ON JETTE L'ENTRÉE FAUTIVE, PAS LA RÉPONSE. C'est
@@ -1211,6 +1284,18 @@ export function valider(tache: string, brut: unknown): Rendu | null {
        s'arrête un cran plus tôt. Jeter la réponse entière pour une question
        malformée ferait payer la requête, effacerait douze titres valides et
        montrerait un écran inchangé — trois dégâts pour un défaut cosmétique. */
+    /* SPEC-12 — L'AIGUILLAGE. Des filtres ou un titre exploitables sortent tels
+       quels. Sinon ON NE JETTE RIEN : si la réponse porte quand même des titres,
+       elle vaut une envie. Un aiguillage bancal coûte une question, pas l'écran. */
+    const mode = typeof o.mode === "string" ? o.mode.trim().toLowerCase() : "";
+    if (mode === "filtres" || mode === "titre") {
+      const precis = validerInterprete(o, TACHES.interpreter_recherche);
+      /* Une famille SEULE n'est pas une recherche : « tous les films », annoncé
+         « ✦ Compris », à quelqu'un qui décrivait une envie. */
+      const maigre = precis && precis.filtres &&
+        Object.keys(precis.filtres).every((k) => k === "famille" || k === "genres_et");
+      if (precis && !maigre) return precis;
+    }
     if (!Array.isArray(o.titres)) return null;
     if (o.titres.length > 18) return null;
     const titres: TitreIA[] = [];

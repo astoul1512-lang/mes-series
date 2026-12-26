@@ -154,17 +154,22 @@ export const FOURNISSEURS: Fournisseur[] = [
        · 019 (14/09) — `nvidia/nemotron-nano-9b-v2:free` a été RETIRÉ du
          catalogue : HTTP 404 du 25/08 au 14/09, étage muet, et trois semaines
          avant qu'on s'en aperçoive.
+       · 020 (25/12) — le nom en base (`nemotron-3-super-120b-a12b`) ET celui
+         d'ici (`nex-n2.5-mini`) avaient TOUS DEUX disparu : 404, deux fois.
+         `z-ai/glm-5.3:free` déclare `structured_outputs`, 100 % de
+         disponibilité sur la journée du relevé. Pas encore prouvé par un appel :
+         c'est la première chose que la sonde hebdomadaire dira.
      LE PALIER GRATUIT D'OPENROUTER EST UNE CIBLE MOUVANTE : dix-neuf modèles
      `:free` au 14/09, dont CINQ déclarent `structured_outputs`. Tout nom écrit
      ici a une espérance de vie de quelques semaines. C'est la raison d'être de
-     `ia_etages_muets()` (migration 019) : on ne peut pas empêcher le retrait,
+     `ia_etages_en_panne()` (migration 020) : on ne peut pas empêcher le retrait,
      on peut refuser de l'apprendre trois semaines plus tard.
 
      CETTE LIGNE N'EST QU'UN REPLI — la table `ia_fournisseurs` fait foi et se
      corrige sans redéploiement. Elle sert quand la base est injoignable,
      c'est-à-dire au pire moment : un modèle mort ici est un cinquième étage
      qui disparaît exactement le jour où il servirait. */
-  { nom: "openrouter", rang: 5, modele: "nex-agi/nex-n2.5-mini:free",
+  { nom: "openrouter", rang: 5, modele: "z-ai/glm-5.3:free",
     cle_env: "OPENROUTER_API_KEY", limite_minute: 20, limite_jour: 50, actif: true },
 ];
 
@@ -276,8 +281,22 @@ export type Tache = {
   maxlong: number;
   // Combien de titres au plus le client a le droit de faire voyager.
   maxtitres: number;
+  /* ---- SPEC-12 (25/12/2026) — LE TEMPS SE RÈGLE PAR TÂCHE ----
+     Un seul budget pour tout le monde confondait deux situations : un doigt qui
+     attend devant l'écran, et une composition que personne ne regarde. Le
+     journal du 26/10 au 25/12 en donne le prix : `suggestions_famille`, coupée à
+     huit secondes comme les autres, a abouti UNE fois sur treize.
+     Tous facultatifs ; absents, la tâche garde les valeurs communes. En ms. */
+  temps_requete?: number;   // la demande entière    (défaut TIMEOUT_REQUETE_MS)
+  temps_appel?: number;     // un appel fournisseur  (défaut TIMEOUT_MS)
+  temps_depart?: number;    // un appel au modèle de DÉPART (voir TIMEOUT_DEPART_MS)
+  /* Ce que le modèle de départ n'a pas le droit de manger, pour que le repli
+     garde un temps UTILE : un repli à qui il reste 1,3 s n'est pas un repli. */
+  reserve?: number;
+  jetons?: number;          // plafond de sortie (défaut MAX_JETONS_SORTIE)
 };
 
+// UNE TÂCHE PAR LIGNE, même longue : `lance-tests.js` lit cette liste ligne à ligne.
 export const TACHES: Record<string, Tache> = {
   // Le pitch du hero. Jusqu'à trente par jour depuis RETOUR-01 point 5 (il
   // suit chaque changement de hero, plus seulement le premier du matin).
@@ -291,7 +310,9 @@ export const TACHES: Record<string, Tache> = {
   pitch_humeur:      { etage_depart: 3, escalade_vers: 1, maxlong: 220, maxtitres: 8 },
   // Des variantes de titres de rangées : court, une fois par jour. GROUPE A —
   // réécrire un intitulé est de la mise en forme, pas de la mémoire.
-  intitules_rangees: { etage_depart: 3, escalade_vers: 1, maxlong: 60,  maxtitres: 12 },
+  // SPEC-12 — calculée dans le lot du jour, après le rendu : personne n'attend,
+  // l'escalade peut donc prendre son temps (vingt secondes au lieu de dix).
+  intitules_rangees: { etage_depart: 3, escalade_vers: 1, maxlong: 60,  maxtitres: 12, temps_requete: 20000, temps_appel: 12000, temps_depart: 8000 },
   //
   // ---- `profil_humeur` A ÉTÉ RETIRÉE — décision d'Adrien du 10/08/2026 ----
   //
@@ -384,9 +405,11 @@ export const TACHES: Record<string, Tache> = {
   // `maxlong` = 60 : c'est la longueur d'un intitulé de rangée, la même que
   // `intitules_rangees`. Le nom d'un titre a sa propre borne dans `valider`.
   //
-  // BORNE DURE DU LOT : cette tâche ne sert QUE l'écran caché « Banc d'essai
-  // IA ». Rien de ce qu'elle rend n'atteint l'écran Découvrir réel tant
-  // qu'Adrien n'a pas tranché sur les votes du banc.
+  // OÙ ÇA SE VOIT : sur le vrai écran Découvrir, depuis la v115 — c'est elle qui
+  // compose ses rangées personnelles (`composerFamilleIA`, app-14), en plus du
+  // banc d'essai. Ce paragraphe affirmait l'inverse jusqu'au 25/12/2026, et une
+  // tâche qu'on croit cantonnée à un écran caché est une tâche dont on ne
+  // s'inquiète pas quand elle échoue douze fois sur treize.
   //
   // GROUPE B — LA SEULE TÂCHE QUI RESTE AU MODÈLE FORT (RETOUR-12, 13/09/2026),
   // et la liste blanche explique elle-même pourquoi : « le modèle PROPOSE des
@@ -396,7 +419,17 @@ export const TACHES: Record<string, Tache> = {
   // un titre médiocre mais réel passe TMDB sans broncher, là où un indice faux
   // ou un critère inventé tombe tout seul. Elle n'a pas d'`escalade_vers` —
   // partant du rang 1, elle n'a rien au-dessus vers quoi remonter.
-  suggestions_famille: { etage_depart: 1, maxlong: 60, maxtitres: 12 },
+  //
+  // SPEC-12 (25/12/2026) — TRENTE SECONDES, ET POURQUOI C'EST SANS DOULEUR. La
+  // composition part APRÈS le rendu et s'affiche à la prochaine entrée d'écran.
+  // Le fort était coupé à 8 s, le léger héritait de 1,3 s quand il lui en faut
+  // 4. D'où vingt secondes au plus pour le fort, et huit que rien ne peut lui
+  // prendre pour le léger. Rien ne coupe avant : le client attend 45 s
+  // (`SB_TIMEOUT`), une fonction Edge 150 s.
+  // CE N'EST PAS PROUVÉ : le fort n'a jamais eu ce temps en production. S'il
+  // dépasse encore vingt secondes dans `ia_journal`, on change de modèle, on ne
+  // rallonge pas. `jetons` : soixante titres ET la réflexion sous un même plafond.
+  suggestions_famille: { etage_depart: 1, maxlong: 60, maxtitres: 12, temps_requete: 30000, temps_appel: 20000, reserve: 8000, jetons: 8000 },
 
   // ---- SPEC-09 LOT 1 (01/09/2026) — L'IA CONTRÔLE LES RANGÉES LOCALES ----
   //
@@ -423,7 +456,8 @@ export const TACHES: Record<string, Tache> = {
   // ZÉRO succès sur huit tentatives au modèle fort (7 331 ms de moyenne), huit
   // sur huit au léger (1 145 ms). Les deux premiers étages ne servaient donc
   // strictement à rien d'autre qu'à faire attendre.
-  ordonner_rangee: { etage_depart: 3, escalade_vers: 1, maxlong: 60, maxtitres: 40 },
+  // SPEC-12 — même lot du jour qu'`intitules_rangees`, même temps.
+  ordonner_rangee: { etage_depart: 3, escalade_vers: 1, maxlong: 60, maxtitres: 40, temps_requete: 20000, temps_appel: 12000, temps_depart: 8000 },
 
   // ---- SPEC-11 (29/08/2026) — LA BARRE ✦ DEVIENT UN VRAI INTERPRÈTE ----
   //
@@ -534,7 +568,13 @@ export const TACHES: Record<string, Tache> = {
   // c'est la même ligne et le même seuil que SPEC-09, et c'est réversible en
   // un déploiement. Comparer au taux de `suggestions_famille` sur la même
   // fenêtre, pas à zéro : une partie des jetés vient de TMDB, pas du modèle.
-  envie_dialogue: { etage_depart: 3, escalade_vers: 1, maxlong: 90, maxtitres: 12 },
+  //
+  // SPEC-12 (25/12/2026) — ELLE AIGUILLE AUSSI. À la première étape, elle dit si
+  // la phrase est une envie, des critères, ou la description d'une œuvre, et
+  // répond DANS LA FOULÉE : un seul appel avant le premier résultat, quel que
+  // soit le cas. Les formes `filtres` et `titre` sont celles
+  // d'`interpreter_recherche`, qui reste le recours quand l'aiguillage se trompe.
+  envie_dialogue: { etage_depart: 3, escalade_vers: 1, maxlong: 90, maxtitres: 12, jetons: 3000 },
 };
 
 // ---------------------------------------------------------------------------
@@ -590,6 +630,33 @@ export const BUDGET_UTILISATEUR_JOUR = BUDGET_GLOBAL_JOUR;
 // douzaine d'appels de base à 3 s — et un test refuse désormais qu'un seul appel
 // sortant parte sans minuteur.
 export const TIMEOUT_MS = 8000;
+
+// ---------------------------------------------------------------------------
+// LE MODÈLE DE DÉPART REND LA MAIN À SIX SECONDES — SPEC-12 (25/12/2026)
+//
+// L'escalade existait et n'aboutissait presque jamais : le léger brûlait ses
+// huit secondes, le fort en recevait une et demie quand il lui en faut cinq.
+// Six, parce que le succès le plus LENT du léger en deux mois est de 5 483 ms
+// (`classer_grille`) : aucune réponse observée n'est sacrifiée, et le fort en
+// récupère près de quatre. La demande entière, elle, tient toujours en dix.
+// Ne vaut que pour les tâches qui savent escalader.
+export const TIMEOUT_DEPART_MS = 6000;
+
+// ---------------------------------------------------------------------------
+// LA RÉFLEXION DES MODÈLES — SPEC-12 (25/12/2026)
+//
+// `gemini-3.6-flash` réfléchit au niveau « medium » si on ne lui dit rien ; le
+// léger, lui, est à « minimal » par défaut. C'est la cause PROBABLE de sa
+// lenteur, pas une cause prouvée : seul `ia_journal` le dira.
+// Ce n'est pas `thinkingBudget: 0`, essayé en août et refusé en 400 : c'est le
+// réglage documenté pour cette génération (ai.google.dev, « Thinking »).
+//
+// PAR MODÈLE ET NON POUR TOUS : un modèle qui ne connaît pas ce champ rend 400,
+// donc un étage mort. On n'ajoute ici qu'un nom dont la documentation déclare
+// le niveau. Un modèle absent de cette table ne reçoit rien.
+export const REFLEXION: Record<string, string> = {
+  "gemini-3.6-flash": "low",
+};
 
 // ---------------------------------------------------------------------------
 // LE TEMPS DE LA REQUÊTE ENTIÈRE — 10 S, ET LA BORNE EST ENFIN VRAIE

@@ -24,12 +24,14 @@
 
 import {
   BUDGET_GLOBAL_JOUR, BUDGET_UTILISATEUR_JOUR, cleParDefaut, FOURNISSEURS,
-  MAX_ETAGES_APPELES, MAX_JETONS_SORTIE, ORIGINES, PLANCHER_ETAGE_MS, TACHES,
-  TIMEOUT_MS, TIMEOUT_REQUETE_MS,
+  MAX_ETAGES_APPELES, MAX_JETONS_SORTIE, ORIGINES, PLANCHER_ETAGE_MS, REFLEXION,
+  TACHES, TIMEOUT_DEPART_MS, TIMEOUT_MS, TIMEOUT_REQUETE_MS,
   type Fournisseur,
 } from "./config.ts";
 import { construire, meriteEscalade, valider } from "./gabarits.ts";
-import { envoyerAlerte, type MotifPanne } from "./alerte.ts";
+import {
+  corpsDiagnostic, envoyerAlerte, envoyerCharge, type MotifPanne, type PanneNommee,
+} from "./alerte.ts";
 
 const URL_SB = () => Deno.env.get("SUPABASE_URL") || "";
 const CLE_ADMIN = () => Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
@@ -97,17 +99,17 @@ function indisponible(cors: Record<string, string>) {
 --------------------------------------------------------------------------- */
 export const TIMEOUT_BASE_MS = 3000;
 
-/* LE BUDGET DE TEMPS DE LA REQUÊTE EST UNE VARIABLE, ET C'EST POUR LES TESTS.
-   Sa valeur de production est `TIMEOUT_REQUETE_MS` (20 s) et rien ne la change
-   jamais en service. Mais un cas qui vérifie que l'échelle s'arrête au bout du
-   budget devrait sinon attendre vingt secondes pour le prouver — donc il ne
-   serait pas écrit, donc la borne ne serait tenue par personne. Même raison
-   que `CACHE_FOURNISSEURS_MS` : ce qu'un test ne peut pas figer, il ne le
-   vérifie pas. Le nom dit à quoi ça sert, pour qu'on ne l'appelle pas ailleurs. */
-let budgetTempsMs = TIMEOUT_REQUETE_MS;
-export function bornerTempsRequetePourTest(ms: number) {
-  budgetTempsMs = ms > 0 ? ms : TIMEOUT_REQUETE_MS;
-}
+/* DEUX LEVIERS SUR LE TEMPS, ET ILS SONT POUR LES TESTS SEULS. En service, le
+   budget vient de la tâche (`TACHES`, SPEC-12) et rien d'autre ne le change.
+   Mais un cas qui vérifie que l'échelle s'arrête devrait sinon attendre trente
+   secondes — donc il ne serait pas écrit, donc la borne ne serait tenue par
+   personne. `borner…` remplace le budget par une valeur arbitraire ;
+   `accelerer…` divise TOUTES les durées : on éprouve alors les vrais réglages. */
+let budgetImposeMs = 0;
+export function bornerTempsRequetePourTest(ms: number) { budgetImposeMs = ms > 0 ? ms : 0; }
+let acceleration = 1;
+export function accelererTempsPourTest(facteur: number) { acceleration = facteur > 0 ? facteur : 1; }
+const duree = (ms: number) => ms / acceleration;
 
 function minuteur(ms: number): { signal?: AbortSignal; fini: () => void } {
   if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
@@ -263,7 +265,7 @@ export async function lireFournisseurs(): Promise<Fournisseur[]> {
 }
 
 // ---------------------------------------------------------------------------
-// APPELER UN FOURNISSEUR — une tentative, huit secondes, jamais deux.
+// APPELER UN FOURNISSEUR — une tentative, un délai, jamais deux.
 //
 // Deux dialectes, une seule forme de retour. Gemini parle `generateContent` et
 // impose son schéma par `responseMimeType` + `responseSchema` ; OpenRouter parle
@@ -300,18 +302,16 @@ export function attenteDe(entete: string | null): number {
    celui-là légitime — savoir si on parle `generateContent` ou le dialecte
    OpenAI. Un fournisseur qui parlerait un troisième dialecte demanderait une
    colonne de plus, pas un nom bien choisi. */
-/* `delaiMax` — RETOUR-12 (13/09/2026). L'appelant passe CE QU'IL RESTE du budget
-   de la requête, et c'est la ligne qui rend vraie la borne des dix secondes :
-   tant que le délai d'un appel était une constante indépendante du budget
-   global, celui-ci ne bornait que le moment où l'on cessait d'AJOUTER des
-   étages, jamais la durée totale. Voir le pavé de `TIMEOUT_REQUETE_MS`.
-   Le paramètre est FACULTATIF pour que les cas de test existants — et un
-   appelant futur qui n'aurait pas de budget à défendre — gardent les huit
-   secondes d'origine. */
+/* `delai` — l'appelant passe le temps EXACT que cet appel a le droit de prendre :
+   le plafond de la tâche, borné par ce qu'il reste de la demande. C'est la ligne
+   qui rend vraie la borne de temps (RETOUR-12) : tant que le délai d'un appel
+   était une constante, le budget ne bornait que le moment où l'on cessait
+   d'AJOUTER des étages, jamais la durée totale. */
 async function appeler(
-  f: Fournisseur, consigne: string, schema: Record<string, unknown>, delaiMax?: number,
+  f: Fournisseur, consigne: string, schema: Record<string, unknown>,
+  delai: number, jetons: number,
 ): Promise<Reponse> {
-  const m = minuteur(Math.min(TIMEOUT_MS, delaiMax && delaiMax > 0 ? delaiMax : TIMEOUT_MS));
+  const m = minuteur(delai);
   const gemini = f.nom.indexOf("gemini") === 0;
   const cle = Deno.env.get(f.cle_env) || "";
   if (!cle) { m.fini(); return { ok: false, statut: 0, brut: null, attente: 0 }; }
@@ -327,7 +327,10 @@ async function appeler(
         responseMimeType: "application/json",
         responseSchema: schema,
         temperature: 0.7,
-        maxOutputTokens: MAX_JETONS_SORTIE,
+        maxOutputTokens: jetons,
+        // Voir `REFLEXION` (config.ts) : rien ne part pour un modèle inconnu.
+        ...(REFLEXION[f.modele]
+          ? { thinkingConfig: { thinkingLevel: REFLEXION[f.modele] } } : {}),
       },
     };
   } else {
@@ -344,7 +347,7 @@ async function appeler(
       model: f.modele,
       messages: [{ role: "user", content: consigne }],
       temperature: 0.7,
-      max_tokens: MAX_JETONS_SORTIE,
+      max_tokens: jetons,
       response_format: {
         type: "json_schema",
         json_schema: { name: "sortie", strict: true, schema: { ...schema, additionalProperties: false } },
@@ -449,7 +452,7 @@ function extraire(gemini: boolean, d: unknown): unknown {
    étages du bas de l'échelle — c'est-à-dire le chiffre même sur lequel le §4.2
    demande de régler les budgets.
 
-   LES CINQ CLÉS DU CORPS SONT ÉNUMÉRÉES ICI ET NULLE PART AILLEURS. Le §4.2 les
+   LES CLÉS DU CORPS SONT ÉNUMÉRÉES ICI ET NULLE PART AILLEURS. Le §4.2 les
    fixe : ni prompt, ni réponse, ni identifiant de personne. Un test vérifie la
    liste exacte — sans lui, ajouter `uid` un jour de fatigue ne casserait rien. */
 /* LES CODES DE `statut`, EN UN SEUL ENDROIT — RETOUR-12 (13/09/2026).
@@ -465,6 +468,7 @@ function extraire(gemini: boolean, d: unknown): unknown {
      4xx   le code du fournisseur tel quel (429 = rationné, voir plus bas)
      5xx   le code du fournisseur tel quel
      599   délai dépassé ou réseau coupé (notre minuteur, pas le leur)
+     8     coupé AVANT son délai normal, faute de temps restant (SPEC-12)
        0   clé absente — l'étage est sauté sans appel
        1   réponse reçue mais invalide (`valider` a dit non)
        2   compteur local plein — l'étage est sauté sans appel
@@ -478,11 +482,22 @@ function extraire(gemini: boolean, d: unknown): unknown {
    et c'est le point : sans eux, une échelle tronquée ressemblerait trait pour
    trait à une échelle épuisée, et le tableau qu'Adrien doit relire après ce lot
    serait illisible. `duree_ms` mesure l'étage, jamais la requête entière. */
+/* SPEC-12 (25/12/2026) — LA SIXIÈME CLÉ, `demande`. Une demande écrit une ligne
+   par étage, et rien ne disait lesquelles allaient ensemble : « une tâche aboutit
+   moins d'une fois sur deux » ne se calculait donc pas. C'est un tirage au sort
+   refait à chaque requête — il relie des lignes, il ne désigne personne.
+
+   ET LE SECOND ESSAI SANS ELLE : une fonction déployée AVANT la migration 020
+   écrirait dans une colonne qui n'existe pas. PostgREST refuse alors la ligne
+   entière, et le journal deviendrait muet sans une erreur — au moment précis où
+   l'on compte sur lui pour juger le déploiement. */
 async function journaliser(
   tache: string, fournisseur: string | null, ok: boolean, statut: number, duree: number,
+  demande: string,
 ) {
-  try {
-    await avecDelai((signal) => fetch(URL_SB() + "/rest/v1/ia_journal", {  // corps ignoré
+  const ligne = { tache, fournisseur, ok, statut, duree_ms: Math.round(duree) };
+  const ecrire = (corps: unknown) => avecDelai(async (signal) => {
+    const r = await fetch(URL_SB() + "/rest/v1/ia_journal", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -490,9 +505,13 @@ async function journaliser(
         Authorization: "Bearer " + CLE_ADMIN(),
         Prefer: "return=minimal",
       },
-      body: JSON.stringify({ tache, fournisseur, ok, statut, duree_ms: Math.round(duree) }),
+      body: JSON.stringify(corps),
       signal,
-    }), TIMEOUT_BASE_MS);
+    });
+    return r.status;
+  }, TIMEOUT_BASE_MS);
+  try {
+    if (await ecrire({ ...ligne, demande }) === 400) await ecrire(ligne);
   } catch (_e) { /* le journal n'a jamais le droit de casser l'appel */ }
 }
 
@@ -547,6 +566,84 @@ async function signalerPanne(motif: MotifPanne): Promise<void> {
    à chaque fois sans créer un point de contention sur une ligne unique. */
 async function signalerRetour(): Promise<void> {
   await arrierePlan(() => rpc("ia_fermer_incident", {}));
+}
+
+/* SPEC-12 (25/12/2026) — L'ANGLE MORT DE L'ALERTE. Elle ne sonne que si PERSONNE
+   ne répond ; un étage mort derrière quatre vivants ne se voyait donc pas (le
+   cinquième, deux fois trois semaines), ni une tâche qui échoue douze fois sur
+   treize. `ia_diagnostiquer` (migration 020) tient les deux règles et ne rend que
+   ce qui VIENT de tomber : la même promesse « une seule notif par panne ».
+   Appelée seulement quand un étage a raté — la route qui réussit ne paie rien. */
+async function diagnostiquer(): Promise<void> {
+  await arrierePlan(async () => {
+    const l = await rpc("ia_diagnostiquer", {});
+    if (Array.isArray(l) && l.length) {
+      await envoyerCharge(corpsDiagnostic(l as PanneNommee[]));
+    }
+  });
+}
+
+/* ---------------------------------------------------------------------------
+   LA SONDE — SPEC-12 (25/12/2026). UN APPEL RÉEL PAR ÉTAGE, UNE FOIS PAR SEMAINE.
+
+   Les étages de secours ne servent, par construction, que les jours de panne :
+   en deux mois, les secondes clés n'ont jamais été appelées, OpenRouter deux
+   fois. On ne découvrait donc leur mort qu'en ayant besoin d'eux.
+
+   CE N'EST PAS UNE TÂCHE, et elle n'est pas dans `TACHES` exprès : aucun client
+   ne peut la demander. Elle s'ouvre au planificateur seul, par le secret de
+   `cron_secrets` — la posture de `notifier`. Elle passe par les mêmes compteurs
+   et le même journal que tout le monde (tâche « sonde »).
+--------------------------------------------------------------------------- */
+async function secretBon(presente: string): Promise<boolean> {
+  try {
+    const d = await avecDelai(async (signal) => {
+      const r = await fetch(URL_SB() + "/rest/v1/cron_secrets?select=valeur&nom=eq.ia-sonde",
+        { headers: { apikey: CLE_ADMIN(), Authorization: "Bearer " + CLE_ADMIN() }, signal });
+      return r.ok ? await r.json() : null;
+    }, TIMEOUT_BASE_MS);
+    const attendu = String((Array.isArray(d) && d[0] && d[0].valeur) || "");
+    // Temps constant, comme `notifier` : une comparaison naïve fuit le préfixe.
+    let bon = attendu.length > 0 && presente.length === attendu.length;
+    for (let i = 0; i < attendu.length; i++) {
+      if (presente.charCodeAt(i) !== attendu.charCodeAt(i)) bon = false;
+    }
+    return bon;
+  } catch (_e) { return false; }
+}
+
+async function servirSonde(cors: Record<string, string>): Promise<Response> {
+  const demande = crypto.randomUUID();
+  const schema = {
+    type: "object", properties: { texte: { type: "string" } }, required: ["texte"],
+  };
+  /* EN PARALLÈLE, et c'est la seule fois : cinq étages de vingt secondes à la
+     suite approcheraient des 150 s de la plateforme. */
+  const etages = await Promise.all((await lireFournisseurs()).map(async (f) => {
+    const t0 = Date.now();
+    let statut = 2;
+    if (!Deno.env.get(f.cle_env)) statut = 0;
+    else {
+      let place = false;
+      try {
+        place = await rpc("ia_reserver_fournisseur", {
+          p_fournisseur: f.nom, p_limite_minute: f.limite_minute, p_limite_jour: f.limite_jour,
+        }) === true;
+      } catch (_e) { /* base muette : étage non essayé, statut 2 */ }
+      if (place) {
+        const r = await appeler(f,
+          'Réponds uniquement par ce JSON : {"texte":"présent"}', schema,
+          duree(20000), MAX_JETONS_SORTIE);
+        const o = r.brut as Record<string, unknown> | null;
+        statut = !r.ok ? r.statut : (o && typeof o.texte === "string" ? 200 : 1);
+      }
+    }
+    const ms = Date.now() - t0;
+    await journaliser("sonde", f.nom, statut === 200, statut, ms, demande);
+    return { nom: f.nom, modele: f.modele, statut, duree_ms: ms };
+  }));
+  await diagnostiquer();
+  return json({ etages }, 200, cors);
 }
 
 // ---------------------------------------------------------------------------
@@ -616,6 +713,14 @@ async function servirAccepte(req: Request, cors: Record<string, string>): Promis
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ erreur: "méthode" }, 405, cors);
 
+  // --- La sonde du planificateur. Son en-tête n'est pas dans la liste CORS :
+  //     un navigateur ne peut pas l'envoyer. ---
+  const secret = req.headers.get("x-cron-secret");
+  if (secret !== null) {
+    return await secretBon(secret) ? await servirSonde(cors)
+      : json({ erreur: "réservé au planificateur" }, 401, cors);
+  }
+
   // --- Le jeton. Obligatoire, contrairement au relais TMDB (§4.1). ---
   const entete = req.headers.get("Authorization") || "";
   const jeton = entete.replace(/^Bearer\s+/i, "").trim();
@@ -644,6 +749,16 @@ async function servirAccepte(req: Request, cors: Record<string, string>): Promis
     return json({ erreur: "tâche inconnue" }, 400, cors);
   }
 
+  // Relie entre elles les lignes de CETTE demande (voir `journaliser`).
+  const demande = crypto.randomUUID();
+  // `rate` : un étage APPELÉ n'a rien livré de bon — la seule chose qui vaille un
+  // diagnostic. Une réponse invalide (1) en est, un étage sauté non.
+  let rate = false;
+  const noter = (f: string | null, ok: boolean, statut: number, ms: number) => {
+    if (!ok && (statut < 2 || statut === 4 || statut >= 100)) rate = true;
+    return journaliser(tache, f, ok, statut, ms, demande);
+  };
+
   const gabarit = construire(tache, corps.params);
   // Des paramètres inexploitables ne sont pas une erreur du client : ils
   // signifient qu'il n'y a rien à écrire. Dégradé, comme le reste.
@@ -662,7 +777,7 @@ async function servirAccepte(req: Request, cors: Record<string, string>): Promis
     budgetOk = false;
   }
   if (!budgetOk) {
-    await journaliser(tache, null, false, 3, Date.now() - debut);
+    await noter(null, false, 3, Date.now() - debut);
     /* LE BUDGET REFUSÉ EST UN INCIDENT. Depuis que le plafond par utilisateur
        ne mord plus (voir `config.ts`), il ne reste qu'une raison de passer ici :
        le plafond GLOBAL du jour est atteint — c'est-à-dire, très exactement, la
@@ -675,7 +790,14 @@ async function servirAccepte(req: Request, cors: Record<string, string>): Promis
 
   // --- L'échelle, à partir de l'étage de départ de la tâche (§4.2). ---
   const conf = TACHES[tache];
+  // Les durées de CETTE tâche (SPEC-12) — voir le type `Tache`.
+  const budgetTempsMs = budgetImposeMs || duree(conf.temps_requete ?? TIMEOUT_REQUETE_MS);
+  const tempsAppel = duree(conf.temps_appel ?? TIMEOUT_MS);
+  const tempsDepart = duree(conf.temps_depart ??
+    (conf.escalade_vers ? TIMEOUT_DEPART_MS : conf.temps_appel ?? TIMEOUT_MS));
+  const plancher = duree(PLANCHER_ETAGE_MS);
   const tous = await lireFournisseurs();
+  const premierEtage = tous.find((x) => x.rang >= conf.etage_depart);
 
   /* R3 (relecture du 10/08) — LE BUDGET SE REND QUAND RIEN N'ABOUTIT. Il était
      réservé avant la boucle et jamais rendu : une journée où toute la chaîne
@@ -788,7 +910,7 @@ async function servirAccepte(req: Request, cors: Record<string, string>): Promis
        se trompe une fois sur deux cesse d'être lue, ce qui est le seul signal
        qu'il nous reste depuis que le plafond par personne a disparu. */
     if (appels >= MAX_ETAGES_APPELES) {
-      await journaliser(tache, f.nom, false, 7, 0);
+      await noter(f.nom, false, 7, 0);
       break;
     }
 
@@ -815,14 +937,14 @@ async function servirAccepte(req: Request, cors: Record<string, string>): Promis
        de courte. Un garde-fou qui ne tient que sur les valeurs de production
        n'est pas un garde-fou, c'est une coïncidence. */
     const restant = budgetTempsMs - (departEtage - debut);
-    if (appels > 0 && restant < PLANCHER_ETAGE_MS) {
+    if (appels > 0 && restant < plancher) {
       /* Pas de panne comptée ici non plus — même raison qu'au plafond
          d'étages : c'est NOTRE montre qui arrête l'échelle, pas un fournisseur
          qui tombe. Elle en comptait une jusqu'ici, ce qui faisait dire « IA
          injoignable » à une journée de 429 dont l'échelle avait simplement
          traîné. Le budget est deux fois plus serré depuis ce lot : ce chemin,
          qui était rare, devient ordinaire, et son défaut avec lui. */
-      await journaliser(tache, f.nom, false, 5, 0);
+      await noter(f.nom, false, 5, 0);
       break;
     }
     /* L'étage est VISITÉ à partir d'ici — même s'il est sauté deux lignes plus
@@ -836,7 +958,7 @@ async function servirAccepte(req: Request, cors: Record<string, string>): Promis
       /* Pas de panne comptée : elle l'a DÉJÀ été sur l'étage qui est réellement
          tombé — c'est lui qui a rempli `modelesTombes`. La recompter ici ferait
          peser deux voix à un seul incident dans le choix du mot de l'alerte. */
-      await journaliser(tache, f.nom, false, 6, Date.now() - departEtage);
+      await noter(f.nom, false, 6, Date.now() - departEtage);
       continue;
     }
 
@@ -848,7 +970,7 @@ async function servirAccepte(req: Request, cors: Record<string, string>): Promis
        pas posée, et il tombe précisément sur le chemin déjà dégradé, celui
        qu'on n'a aucune envie de ralentir davantage. */
     if (!Deno.env.get(f.cle_env)) {
-      await journaliser(tache, f.nom, false, 0, Date.now() - departEtage);
+      await noter(f.nom, false, 0, Date.now() - departEtage);
       echecs.panne++;
       continue;
     }
@@ -866,7 +988,7 @@ async function servirAccepte(req: Request, cors: Record<string, string>): Promis
     if (!place) {
       // Le compteur a dit non : on le NOTE, sinon le journal ne saura pas
       // distinguer « étage sauté parce que plein » de « étage jamais atteint ».
-      await journaliser(tache, f.nom, false, 2, Date.now() - departEtage);
+      await noter(f.nom, false, 2, Date.now() - departEtage);
       echecs.saturation++;
       continue;
     }
@@ -882,14 +1004,20 @@ async function servirAccepte(req: Request, cors: Record<string, string>): Promis
        599 certain : on aurait remplacé « personne n'a répondu » par « personne
        n'a eu le temps de répondre », ce qui est pire, parce que c'est nous. */
     appels++;
-    const r = await appeler(
-      f, gabarit.consigne, gabarit.schema,
-      Math.max(budgetTempsMs - (Date.now() - debut), PLANCHER_ETAGE_MS),
-    );
+    /* SPEC-12 — LE MODÈLE DE DÉPART A SON PROPRE PLAFOND, et ne touche pas à la
+       réserve du repli. Sans cette distinction, le premier étage mange tout et
+       le suivant n'existe que dans la configuration. */
+    const reste = budgetTempsMs - (Date.now() - debut);
+    const auDepart = !!premierEtage && f.modele === premierEtage.modele;
+    const delai = Math.max(plancher, auDepart
+      ? Math.min(tempsDepart, reste - duree(conf.reserve ?? 0))
+      : Math.min(tempsAppel, reste));
+    const r = await appeler(f, gabarit.consigne, gabarit.schema, delai,
+      conf.jetons ?? MAX_JETONS_SORTIE);
 
     if (r.ok) {
       const propre = valider(tache, r.brut);
-      await journaliser(tache, f.nom, !!propre, propre ? 200 : 1, Date.now() - departEtage);
+      await noter(f.nom, !!propre, propre ? 200 : 1, Date.now() - departEtage);
       // RÉPONSE MALFORMÉE : ON NE DESCEND PAS L'ÉCHELLE (§4.4). Le fournisseur
       // a répondu, il a juste mal répondu. Ce qu'on en fait — dégrader, ou
       // escalader une fois — se décide plus bas, pas ici.
@@ -897,7 +1025,12 @@ async function servirAccepte(req: Request, cors: Record<string, string>): Promis
       return { malformee: true };
     }
 
-    await journaliser(tache, f.nom, false, r.statut, Date.now() - departEtage);
+    /* SPEC-12 — LE CODE 8 : COUPÉ PAR NOTRE MONTRE. Un modèle fort appelé en
+       second avec trois secondes devant lui n'est pas « muet » : cinq escalades
+       pressées auraient fait sonner « gemini-flash ne répond plus ». Le 599 reste
+       réservé à qui a eu tout son temps. */
+    const presse = r.statut === 599 && !auDepart && delai < tempsAppel;
+    await noter(f.nom, false, presse ? 8 : r.statut, Date.now() - departEtage);
     /* Un 429 est une SATURATION — le fournisseur va bien, il nous rationne.
        Tout le reste est une PANNE, y compris la réponse tronquée (statut 4) :
        le fournisseur a beau avoir consommé des jetons, il n'a rien livré. */
@@ -968,7 +1101,6 @@ async function servirAccepte(req: Request, cors: Record<string, string>): Promis
      rang de départ, jamais sur le rang exact : `rang` n'est pas une clé, une
      ligne peut être inactive ou mal formée, et `tous` est déjà filtré.
   ===================================================================== */
-  const premierEtage = tous.find((x) => x.rang >= conf.etage_depart);
   const bloc = conf.escalade_vers && premierEtage ? premierEtage.modele : undefined;
   let res = await parcourir(conf.etage_depart, bloc);
 
@@ -1024,7 +1156,7 @@ async function servirAccepte(req: Request, cors: Record<string, string>): Promis
         } catch (_e) { ok2 = false; }
         if (ok2) budgetsPris++;
         else {
-          await journaliser(tache, null, false, 3, Date.now() - debut);
+          await noter(null, false, 3, Date.now() - debut);
           permis = false;
         }
       }
@@ -1051,6 +1183,8 @@ async function servirAccepte(req: Request, cors: Record<string, string>): Promis
        prochain aura donc le droit d'alerter. En tâche de fond, pour ne rien
        coûter à la requête qui vient de réussir. */
     await signalerRetour();
+    // La demande a abouti, mais un étage est tombé en route : est-il mort ?
+    if (rate) await diagnostiquer();
     return json(corpsRep, 200, cors);
   }
 
@@ -1069,6 +1203,7 @@ async function servirAccepte(req: Request, cors: Record<string, string>): Promis
     const quota = echecs.saturation > 0 && echecs.panne === 0;
     await signalerPanne(quota ? "quota" : "injoignable");
   }
+  await diagnostiquer();
 
   // Tous épuisés. `{indisponible:true}`, HTTP 200, et le client ne montre rien.
   return indisponible(cors);
