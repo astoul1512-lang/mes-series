@@ -112,6 +112,18 @@ function idbReq(mode, fn){
 }
 const idbGet = ()=> idbReq('readonly', st => st.get(IDB_KEY));
 const idbSet = v => idbReq('readwrite', st => st.put(v, IDB_KEY));
+/* FLUIDITE-A — LA SONDE DE CANAL A SA PROPRE CLÉ, et ce n'est pas un luxe :
+   `idbSet` écrit TOUJOURS sur `IDB_KEY`, si bien qu'un `idbSet({sonde:1})`
+   écrirait trois octets PAR-DESSUS la bibliothèque entière. Une fonction
+   distincte plutôt qu'un second paramètre optionnel à `idbSet` : un appelant
+   qui oublie le paramètre détruirait la base, et ce genre de défaut ne doit pas
+   pouvoir s'écrire. Elle efface derrière elle — on teste un canal, on ne range
+   rien dedans. */
+const IDB_SONDE = 'sonde';
+function idbSonde(){
+  return idbReq('readwrite', st => st.put(1, IDB_SONDE))
+    .then(()=> idbReq('readwrite', st => st.delete(IDB_SONDE)));
+}
 
 /* Demande au navigateur de marquer le stockage comme "persistant" :
    il ne sera pas purgé automatiquement pour faire de la place. */
@@ -152,17 +164,85 @@ async function loadDB(){
   if(db.proprio === undefined) db.proprio = null;
   if(!db.proprio && db.auth && db.auth.uid) db.proprio = db.auth.uid;
 
-  /* Vérifie qu'au moins un canal d'écriture fonctionne */
-  try{ await writeNow(); }
-  catch(e){
-    try{ localStorage.setItem(KEY, JSON.stringify(db)); storageMode = 'ls'; }
-    catch(e2){ memoryOnly = true; }
+  /* FLUIDITE-A (05/12/2026) — ON SONDE LE STOCKAGE AVEC QUELQUES OCTETS, PLUS
+     AVEC TOUTE LA BIBLIOTHÈQUE.
+
+     Cette ligne était `await writeNow()`, et son commentaire disait vrai :
+     « vérifie qu'au moins un canal d'écriture fonctionne ». Mais elle le
+     vérifiait en écrivant la base ENTIÈRE — 579 ms mesurées sur 3,68 Mo à CPU
+     bridé ×4 — et elle le faisait AVANT que `boot()` n'appelle `render()`.
+     L'écran restait vide pendant tout ce temps, pour répondre à une question
+     dont la réponse ne dépend pas de la taille de ce qu'on écrit.
+
+     Une clé sonde de quelques octets répond exactement à la même question :
+     IndexedDB d'abord — c'est le canal réel depuis que la bibliothèque dépasse
+     le quota de localStorage — puis localStorage. On ne garde rien : la sonde
+     s'efface aussitôt, et la vraie première écriture arrive par le premier
+     `saveDB()`, c'est-à-dire après le premier affichage.
+
+     `dirty` EST POSÉ, et c'est la condition pour que ce correctif ne perde
+     rien. `migrer()`, `migrerNotif`, `migrerGouts` et `inscMigrerAvis` tournent
+     juste après dans `boot()` et appellent `saveDB()` quand ils ont changé
+     quelque chose ; mais une base déjà à jour n'appelle personne, et c'est
+     `writeNow()` qui l'enregistrait tout de même. Les filets de `flushDB`
+     (`visibilitychange`, `pagehide`) ne partent que si `dirty` : sans cette
+     ligne, une base relue et jamais réécrite n'aurait plus aucune raison
+     d'être sauvegardée. */
+  let canal = false;
+  try{ await idbSonde(); canal = true; storageMode = 'idb'; }
+  catch(e){}
+  if(!canal){
+    const sonde = KEY + '.sonde';
+    try{
+      localStorage.setItem(sonde, '1'); localStorage.removeItem(sonde);
+      canal = true; storageMode = 'ls';
+    }catch(e){}
   }
+  if(!canal) memoryOnly = true;
+  dirty = true;
 }
+
+/* FLUIDITE-A (05/12/2026) — LE COMPTEUR DE VERSION DE LA BIBLIOTHÈQUE.
+
+   `signatureGouts()` (app-11) parcourt les 10 500 épisodes et les 581 films
+   pour rendre un entier. Elle était appelée À CHAQUE RENDU, sur n'importe quel
+   écran, par la pastille du duel — et deux fois sur Découvrir. Mesuré par la
+   sonde : 1 appel par rendu sur « À suivre » et « Mon profil », 2 sur
+   Découvrir, pour un travail qui ne change que quand la bibliothèque change.
+
+   Le mémo de la pastille (app-16) était déjà indexé SUR CETTE SIGNATURE :
+   calculer la clé du cache coûtait donc tout ce que le cache devait éviter.
+   Il fallait une clé qui ne coûte rien, et c'est ce compteur.
+
+   ON NE REMPLACE PAS LA SIGNATURE PAR LE COMPTEUR : le hachage reste un
+   hachage, et `veilleBiblio` continue de comparer des hachages pour savoir si
+   le profil a VRAIMENT bougé — un compteur dirait « quelque chose a été
+   écrit », ce qui n'est pas la même question et ferait recomposer la vitrine
+   pour un épisode coché au milieu d'une série déjà suivie, précisément ce que
+   le commentaire de `signatureGouts` refuse. Le compteur ne sert qu'à savoir
+   s'il faut RECALCULER le hachage.
+
+   DEUX POINTS D'APPEL, ET LE SECOND N'EST PAS DÉCORATIF. `saveDB()` couvre
+   tous les gestes locaux. Mais une synchro qui rapporte une série d'un autre
+   appareil passe par `mergeRemote` puis `writeNow()` — JAMAIS par `saveDB()`.
+   Sans la seconde incrémentation, la pastille serait restée sur son compte
+   d'avant jusqu'au prochain geste local, là où le recalcul systématique la
+   mettait à jour tout de suite. On aurait gagné des millisecondes en perdant
+   une exactitude.
+
+   (Au passage, ce chemin révèle un défaut ANTÉRIEUR à ce lot, qui n'est pas
+   corrigé ici parce qu'il changerait un comportement : `veilleBiblio` n'étant
+   appelée que depuis `saveDB`, elle ne tourne pas après une synchro — et le
+   commentaire de tête de `veilleBiblio` affirme le contraire. Le cache des
+   suggestions n'est donc pas marqué périmé quand les données viennent d'un
+   autre appareil. Signalé dans la PR.) */
+let versionBiblio = 0;
+function bibliARemue(){ versionBiblio++; }
 
 let saveTimer = null, veilleTimer = null, retoursTimer = null, dirty = false;
 function saveDB(){
   dirty = true;
+  bibliARemue();
   if(typeof scheduleSync === 'function') scheduleSync();
   /* La bibliothèque vient peut-être de bouger : la vitrine doit suivre. Ici
      plutôt qu'aux dix endroits qui cochent, ajoutent ou synchronisent.
@@ -194,22 +274,62 @@ function saveDB(){
      Revue de stabilité du 02/08, constat A2-5. */
   saveTimer = setTimeout(()=>{ writeNow().catch(()=>{}); }, 800);
 }
+/* FLUIDITE-A (05/12/2026) — LE MIROIR localStorage A UN PLAFOND, ET LA
+   BIBLIOTHÈQUE EST PASSÉE AU-DESSUS.
+
+   Mesuré sur la bibliothèque réelle reconstituée (3,68 Mo, CPU bridé ×4) :
+   `localStorage.setItem` lève `QuotaExceededError`. Une origine a droit à 5 Mo,
+   comptés en UTF-16 — 3,8 millions de caractères en demandent 7,6. L'écriture
+   n'est donc pas « lente », elle est REFUSÉE, et elle l'est à chaque
+   sauvegarde depuis que la bibliothèque a franchi la moitié du quota.
+
+   Ce que ça coûtait : 94 ms de `JSON.stringify` + 19 ms de `setItem` condamné,
+   à chaque sauvegarde, pour un texte dont plus personne ne voulait.
+
+   ON N'ENLÈVE PAS LE MIROIR, ON ARRÊTE DE REDÉCOUVRIR QU'IL EST PLEIN. Il reste
+   la seule écriture SYNCHRONE, donc la seule qui aboutisse si iOS gèle l'app
+   juste après un geste de fermeture : sur une petite bibliothèque il sert
+   vraiment, et c'est le filet de `flushDB`. On essaie donc UNE FOIS par
+   session ; s'il refuse, on cesse de payer le texte jusqu'au prochain
+   démarrage. Une session, et pas « plus jamais » : quelqu'un qui vide la moitié
+   de sa bibliothèque doit retrouver son filet, et le prochain lancement le lui
+   rend sans qu'il ait rien à faire. */
+let lsPlein = false;
+
 async function writeNow(){
   if(memoryOnly) return;
-  /* Une seule traversée du graphe. Avant, il y en avait trois pour une même
-     écriture : un `stringify` + un `parse` pour détacher la copie, puis un
-     second `stringify` pour localStorage. Le texte sert aux deux, et c'est lui
-     qu'on relit pour obtenir la copie détachée que réclame IndexedDB.
-     Revue de stabilité du 02/08, constat A2-1. */
-  const texte = JSON.stringify(db);
-  /* Le miroir localStorage passe EN PREMIER : c'est la seule écriture synchrone,
-     donc la seule qui aboutisse si iOS gèle l'app juste après un geste de fermeture.
-     IndexedDB, plus lent mais sans limite de taille, suit. Le mode n'est annoncé
-     qu'une fois les deux tentatives faites, pour ne jamais afficher un état
-     intermédiaire pendant l'écriture. */
+  /* `idbSet(db)` ET NON `idbSet(JSON.parse(texte))`. IndexedDB fait sa propre
+     copie structurée au `put` : le `parse` ne servait qu'à détacher une copie
+     dont personne n'avait besoin. 38 ms par sauvegarde, mesurés.
+     Le repli garde la vieille route pour le cas où le graphe contiendrait un
+     jour quelque chose que `JSON.stringify` laisse tomber en silence mais que
+     la copie structurée refuse (une fonction, un cycle) : la panne serait
+     sinon MUETTE — on retomberait sur un localStorage lui-même plein, sans
+     qu'une ligne ne le dise. C'est le motif du 14/09, évité d'avance. */
   let okLS = false, okIDB = false;
-  try{ localStorage.setItem(KEY, texte); okLS = true; }catch(e){}
-  try{ await idbSet(JSON.parse(texte)); okIDB = true; }catch(e){}
+
+  /* Le miroir localStorage passe EN PREMIER quand il est encore possible :
+     c'est la seule écriture synchrone. Le mode n'est annoncé qu'une fois les
+     deux tentatives faites, pour ne jamais afficher un état intermédiaire
+     pendant l'écriture. */
+  if(!lsPlein){
+    try{
+      localStorage.setItem(KEY, JSON.stringify(db));
+      okLS = true;
+    }catch(e){
+      /* On ne trie pas les motifs de refus : quota dépassé, stockage désactivé
+         par le navigateur, mode privé — dans les trois cas il est inutile de
+         réessayer avant le prochain démarrage. */
+      lsPlein = true;
+    }
+  }
+
+  try{ await idbSet(db); okIDB = true; }
+  catch(e){
+    try{ await idbSet(JSON.parse(JSON.stringify(db))); okIDB = true; }
+    catch(e2){}
+  }
+
   const ok = okLS || okIDB;
   storageMode = okIDB ? 'idb' : okLS ? 'ls' : storageMode;
   if(!ok){
@@ -611,9 +731,20 @@ function normaliserSerie(rs, local){
     Object.keys(s.seasons).forEach(n=>{
       const ici = local.seasons[n];
       if(!Array.isArray(ici) || !Array.isArray(s.seasons[n])) return;
+      /* FLUIDITE-A (05/12/2026) — UN INDEX PAR SAISON PLUTÔT QU'UN `find` PAR
+         ÉPISODE. Le `ici.find(...)` était à l'intérieur du `map` : pour chaque
+         épisode distant, une traversée de la saison locale. Sur One Piece —
+         1 088 épisodes, une vingtaine de saisons — ça fait jusqu'à plusieurs
+         centaines de milliers de comparaisons par synchro, toutes les 15
+         secondes d'activité. L'index se construit en une passe et répond en
+         temps constant ; le résultat est rigoureusement le même, y compris le
+         choix du PREMIER épisode trouvé pour un numéro en double (une saison
+         abîmée), parce qu'on n'écrase pas une entrée déjà posée. */
+      const parNumero = new Map();
+      for(const x of ici) if(x && !parNumero.has(x.e)) parNumero.set(x.e, x);
       s.seasons[n] = s.seasons[n].map(ep=>{
         if(ep && ep.st) return ep;
-        const jumeau = ici.find(x=> x && x.e === ep.e);
+        const jumeau = parNumero.get(ep && ep.e);
         return (jumeau && jumeau.st) ? Object.assign({}, ep, { st: jumeau.st }) : ep;
       });
     });
@@ -1714,9 +1845,34 @@ async function syncNow(silent){
        TROIS TENTATIVES, pas plus : au-delà, ce n'est plus une course, c'est un
        problème. On replanifie et on laisse la main. */
     const fusionAChange = await echangerAvecServeur(3);
+    /* La fusion a rapporté des données d'un autre appareil : la bibliothèque a
+       bougé sans passer par `saveDB`, donc sans incrémenter le compteur. Voir
+       le pavé de `bibliARemue` — c'est le second point d'appel, et il porte
+       l'exactitude de la pastille du duel après une synchro. */
+    if(fusionAChange) bibliARemue();
+    const avaitUnEchec = 'syncDernierEchec' in db;
     db.syncedAt = Date.now(); syncState = 'ok'; syncError = '';
     delete db.syncDernierEchec;
-    await writeNow().catch(()=>{});
+    /* FLUIDITE-A (05/12/2026) — ON N'ÉCRIT PLUS LA BASE QUAND LA SYNCHRO N'A
+       RIEN RAPPORTÉ. Cette ligne était inconditionnelle : un cycle complet de
+       3,68 Mo — 579 ms mesurées à CPU bridé ×4 — toutes les 15 secondes
+       d'activité, même quand la fusion n'avait pas changé un octet.
+
+       LE PIÈGE, que l'audit ne voyait pas : les trois lignes juste au-dessus
+       ÉCRIVENT quand même. `syncedAt` est la date affichée par l'écran Compte,
+       et `syncDernierEchec` est la trace d'une panne qu'on vient de lever.
+       Sauter l'écriture sans rien dire, c'est afficher « dernière synchro :
+       jamais » après un redémarrage à froid, et faire revivre une panne déjà
+       passée. On pose donc `dirty` : les deux champs partent avec la prochaine
+       sauvegarde, ou tout de suite par `flushDB` si l'app passe en
+       arrière-plan — c'est exactement le filet prévu pour ça.
+
+       On écrit SUR-LE-CHAMP dans deux cas seulement : la fusion a rapporté des
+       données d'un autre appareil (elles ne doivent pas tenir qu'en mémoire),
+       ou l'on vient de sortir d'un échec (l'état de panne doit cesser d'être
+       vrai sur le disque, pas seulement à l'écran). */
+    if(fusionAChange || avaitUnEchec) await writeNow().catch(()=>{});
+    else dirty = true;
     if(!silent) toast('Synchronisé');
     /* C5 — REVUE DU 07/08 : ce `render()` inconditionnel redessinait l'écran
        ENTIER 15 secondes après chaque modification, sans qu'on ait rien

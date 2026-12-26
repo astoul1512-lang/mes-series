@@ -1130,7 +1130,17 @@ function propositionJourHtml(x){
   return '<div class="d4jour">'+
     '<button class="d4voir" onclick="ouvrirTitre('+id+',\''+media+'\',\'discover\')" '+
       'aria-label="'+esc(x.nom)+'">'+
-      (img ? '<img class="d4img" loading="lazy" src="'+img+'" alt="">' : '<div class="d4img"></div>')+
+      /* FLUIDITE-A (05/12/2026) — CELLE-CI N'EST PAS DIFFÉRÉE, ELLE EST
+         PRIORITAIRE. C'est l'affiche de la proposition du jour, posée en tête
+         de Découvrir : elle est DANS le premier écran, toujours. `loading="lazy"`
+         demandait au navigateur d'attendre de savoir si elle est visible avant
+         de la demander — un aller-retour de mise en page pour une image dont la
+         réponse est connue d'avance, et la plus grande de l'écran par-dessus le
+         marché. `eager` la demande tout de suite, `fetchpriority="high"` la fait
+         passer devant les treize rangées de vignettes qui, elles, ont toutes
+         raison de rester en `lazy`. */
+      (img ? '<img class="d4img" loading="eager" fetchpriority="high" src="'+img+'" alt="">'
+           : '<div class="d4img"></div>')+
     '</button>'+
     /* RETOUR-01 POINT 1 (11/08/2026) — LES PUCES NE SONT PLUS SUR L'IMAGE.
        Elles y étaient posées en verre dépoli depuis R6 (10/08). Constat de prod

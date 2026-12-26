@@ -527,8 +527,21 @@
   /* La pastille qui glisse derrière l'icône active, façon Instagram. Elle
      occupe la largeur d'une colonne et voyage en changeant de `left` ; le
      rond visible est dessiné au centre par ::before. */
+  /* FLUIDITE-A (05/12/2026) — ELLE VOYAGE EN `transform`, PLUS EN `left`.
+     Animer `left` fait recalculer la mise en page à chaque image, sur un
+     élément qui occupe toute la hauteur de la barre fixe, et à chaque
+     changement d'onglet. `translateX` ne touche que la composition.
+
+     ATTENTION, LES DEUX POURCENTAGES NE SE CALCULENT PAS SUR LA MÊME CHOSE :
+     `left:50%` se mesure sur le PARENT, `translateX(50%)` sur l'ÉLÉMENT. Ça
+     tombe juste ici uniquement parce que la pastille fait exactement
+     `100/n %` de large — le JS pose `width` et le décalage ensemble (app-03,
+     `renderNav`), si bien que « un onglet » vaut une largeur de pastille dans
+     les deux repères. Ce n'est pas une équivalence générale : le jour où la
+     pastille ne fera plus une colonne pleine, cette ligne devra changer avec
+     elle. D'où ce pavé, et non un commentaire d'une ligne. */
   #navpip{position:absolute;top:0;left:0;width:25%;height:100%;pointer-events:none;
-    transition:left .3s cubic-bezier(.3,.72,.3,1), opacity .2s}
+    transition:transform .3s cubic-bezier(.3,.72,.3,1), opacity .2s}
   #navpip::before{content:'';position:absolute;left:50%;top:5px;transform:translateX(-50%);
     width:56px;height:32px;border-radius:16px;background:rgba(61,139,255,.15)}
   #navpip.cache{opacity:0}
@@ -746,7 +759,16 @@
   .glisact span{font-size:9.5px;font-weight:800;letter-spacing:.03em;
     text-transform:uppercase;line-height:1.2}
   .glisact:active{background:rgba(0,0,0,.16)}
-  .glisrow{position:relative;z-index:1;will-change:transform;
+  /* FLUIDITE-A (05/12/2026) — `will-change:transform` RETIRÉ D'ICI.
+     Il gardait une couche GPU par ligne glissable, en permanence, sur toutes
+     les lignes de la liste — y compris celles qu'on ne touchera jamais. Or le
+     JS le pose et le retire déjà proprement pendant le geste (app-02, aux
+     lignes qui arment et désarment le glissement), ce qui est exactement
+     l'usage prévu de cette propriété : une promesse pour la durée d'une
+     animation, pas une déclaration permanente. Laissée en CSS, elle ne fait
+     que réserver de la mémoire graphique et empêcher le navigateur de fusionner
+     les couches. */
+  .glisrow{position:relative;z-index:1;
     /* Le navigateur ne doit pas s'approprier le geste horizontal : sans ça,
        iOS déclenche son propre retour de page au lieu de glisser la ligne. */
     touch-action:pan-y}
@@ -835,6 +857,30 @@
   .filmrow .poster{width:104px;height:156px;border-radius:9px;object-fit:cover}
   .sortiecarte .psub svg{width:10px;height:10px;vertical-align:-1px;color:var(--accent)}
   .pcard{position:relative;text-align:left}
+  /* FLUIDITE-A (05/12/2026, repris le 25/12) — LES AFFICHES HORS ÉCRAN NE SONT
+     PLUS PEINTES. Mon profil pose jusqu'à 581 cartes en un seul `innerHTML`,
+     dont deux ou trois rangées sont visibles.
+
+     SUR L'AFFICHE, PAS SUR LA CARTE. `content-visibility` confine la PEINTURE :
+     ce qui dépasse de l'élément est coupé. Posée d'abord sur `.pcard`, elle
+     rognait l'ombre des affiches au bord de chaque carte. Posée sur
+     `.wrapimg`, elle ne coupe que l'intérieur du cadre — que `overflow:hidden`
+     coupait déjà — et l'ombre du cadre lui-même reste entière.
+     `overflow-clip-margin` semblait plus simple : WebKit ne le connaît pas,
+     donc l'iPhone non plus.
+
+     LA HAUTEUR EST CALCULÉE, PLUS ESTIMÉE. La carte annonçait 224 px relevés à
+     la main ; l'affiche, elle, a un rapport connu. Le titre et la note sont
+     toujours mis en page, donc la page a sa vraie hauteur dès la première
+     image et une position restaurée ne peut pas être plafonnée. `auto` devant
+     2/3 n'est pas décoratif : le rapport porte sur le contenu, sans le liseré
+     de 1 px ; sans lui, chaque rangée se décale.
+
+     LA GRILLE SEULEMENT : dans le rail `.filmrow`, l'affiche a une taille fixe
+     et douze cartes au plus, il n'y a rien à y gagner.
+
+     Gardé par `tests/fluidite-cartes.js`, sur Chromium ET WebKit. */
+  .pgrid .pcard .wrapimg{content-visibility:auto;aspect-ratio:auto 2/3}
   .ptap{cursor:pointer}
   .pcard .poster{width:100%;height:auto;aspect-ratio:2/3}
   .pcard .pbadge{position:absolute;top:6px;right:6px;background:rgba(10,12,16,.82);
