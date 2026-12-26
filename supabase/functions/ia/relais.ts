@@ -25,7 +25,7 @@
 import {
   BUDGET_GLOBAL_JOUR, BUDGET_UTILISATEUR_JOUR, cleParDefaut, FOURNISSEURS,
   MAX_ETAGES_APPELES, MAX_JETONS_SORTIE, ORIGINES, PLANCHER_ETAGE_MS, REFLEXION,
-  TACHES, TIMEOUT_DEPART_MS, TIMEOUT_MS, TIMEOUT_REQUETE_MS,
+  SURCHARGE_RAPIDE_MS, TACHES, TIMEOUT_DEPART_MS, TIMEOUT_MS, TIMEOUT_REQUETE_MS,
   type Fournisseur,
 } from "./config.ts";
 import { construire, meriteEscalade, valider } from "./gabarits.ts";
@@ -865,6 +865,7 @@ async function servirAccepte(req: Request, cors: Record<string, string>): Promis
        · délai, 5xx, réponse tronquée — c'est le MODÈLE qui n'a pas livré. Le
          jumeau lui reposerait la même question dans le même moteur, et paierait
          huit secondes de plus pour le même silence. On saute au modèle suivant.
+     UNE EXCEPTION depuis le 26/12/2026 : le 503 RAPIDE, voir `SURCHARGE_RAPIDE_MS`.
      Ce qui n'entre PAS dans ce sac, et il faut le dire parce que c'est
      contre-intuitif : un 401/403 parle de la CLÉ, pas du modèle, et le jumeau en
      porte justement une autre. Il reste donc essayé.
@@ -1041,7 +1042,12 @@ async function servirAccepte(req: Request, cors: Record<string, string>): Promis
        motifs seulement — délai/réseau, erreur serveur, réponse tronquée. Le 429
        n'y est pas, c'est tout l'intérêt de la seconde clé ; les 4xx non plus,
        ils parlent de la clé ou de la requête, pas du moteur. */
-    if (r.statut === 599 || r.statut === 4 || (r.statut >= 500 && r.statut <= 599)) {
+    /* SAUF LA SURCHARGE RAPIDE (26/12/2026) : un 503 rendu tout de suite est un
+       refus à la porte. La même minute, l'autre clé du même modèle répondait.
+       Il n'a rien coûté, donc il ne prend pas non plus un des étages payants. */
+    if (r.statut === 503 && Date.now() - departEtage < duree(SURCHARGE_RAPIDE_MS)) {
+      appels--;
+    } else if (r.statut === 599 || r.statut === 4 || (r.statut >= 500 && r.statut <= 599)) {
       modelesTombes[f.modele] = true;
     }
 

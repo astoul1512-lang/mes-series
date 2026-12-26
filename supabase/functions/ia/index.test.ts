@@ -994,7 +994,7 @@ Deno.test("un 5xx rend la réservation du fournisseur ; un 429 ne la rend pas", 
     fournisseurs: null,
     defaut: SUGG_OK,
     reponses: {
-      "gemini-flash": { statut: 503 },        // le modèle tombe, sur les deux comptes
+      "gemini-flash": { statut: 500 },        // le modèle tombe, sur les deux comptes
       "gemini-flash-lite": { statut: 429 },   // le modèle refuse, sur les deux comptes
     },
   });
@@ -3188,7 +3188,7 @@ Deno.test("SPEC-12 : ce qui fait attendre un doigt reste sous dix secondes", () 
 Deno.test("SPEC-12 : la réflexion est réglée sur le modèle fort, et sur lui seul", async () => {
   /* Un modèle qui ne connaît pas `thinkingLevel` rendrait 400 : le réglage ne
      part que pour ceux dont la documentation le déclare. */
-  const f = faireSemblant({ fournisseurs: null, reponses: { "gemini-flash": { statut: 503 } },
+  const f = faireSemblant({ fournisseurs: null, reponses: { "gemini-flash": { statut: 500 } },
     defaut: SUGG_OK });
   try {
     await servir(requete(SUGG));
@@ -3375,4 +3375,55 @@ Deno.test("SPEC-12 : la phrase à classer est donnée AVANT « ce qui suit ne co
 Deno.test("SPEC-12 : une famille seule n'est pas une recherche", () => {
   assertEquals(valider("envie_dialogue",
     { mode: "filtres", filtres: { famille: "film" }, titres: [] }), null);
+});
+
+/* ---- LA SECONDE CLÉ EN CAS DE SURCHARGE (26/12/2026) ----
+   Première sonde en production, 16 h 58 : `gemini-flash-lite` refusé en 845 ms
+   (503), `gemini-flash-lite-2` servi au même instant. Le garde-fou 1 aurait
+   sauté le seul étage qui répondait. */
+Deno.test("surcharge (503) rapide : la seconde clé du même modèle est essayée", async () => {
+  const f = faireSemblant({ fournisseurs: null,
+    reponses: { "gemini-flash-lite": { statut: 503 }, "gemini-flash-lite-2": { statut: 200, texte: '{"texte":"Une phrase honnête."}' } } });
+  try {
+    const r = await servir(requete({ tache: "pourquoi_lui", params: { titre: "Heat" } }));
+    assertEquals(JSON.stringify(await r.json()), '{"texte":"Une phrase honnête."}');
+    assertEquals(f.journal().map((l) => l.fournisseur + ":" + l.statut).join(" "),
+      "gemini-flash-lite:503 gemini-flash-lite-2:200");
+  } finally { f.rendre(); }
+});
+
+Deno.test("surcharge LENTE : le jumeau reste sauté, l'escalade garde son temps", async () => {
+  // 8 942 ms relevés pour un 503 : le rejouer mangerait tout le reste.
+  const f = faireSemblant({ fournisseurs: null, accelere: 20,
+    lenteurs: { "gemini-flash-lite": 5000 },
+    reponses: { "gemini-flash-lite": { statut: 503 } } });
+  try {
+    const r = await servir(requete({ tache: "pourquoi_lui", params: { titre: "Heat" } }));
+    assertEquals((await r.json()).escalade, true);
+    assertEquals(f.journal().filter((l) => l.fournisseur === "gemini-flash-lite-2" && l.statut === 200).length, 0);
+  } finally { f.rendre(); }
+});
+
+Deno.test("un refus de surcharge ne consomme pas un des trois étages payants", async () => {
+  /* Trois surcharges d'affilée, et le quatrième étage répond : c'est la journée
+     du 26/12. Compté comme payé, le refus fermait l'échelle juste avant lui. */
+  const f = faireSemblant({ fournisseurs: null, defaut: SUGG_OK,
+    reponses: { "gemini-flash": { statut: 503 }, "gemini-flash-2": { statut: 503 },
+                "gemini-flash-lite": { statut: 503 }, "gemini-flash-lite-2": { statut: 200, texte: SUGG_OK } } });
+  try {
+    const r = await servir(requete(SUGG));
+    assertEquals(JSON.stringify(await r.json()), SUGG_OK);
+    assertEquals(f.etages().length, 4);
+  } finally { f.rendre(); }
+});
+
+Deno.test("surchargé partout : cinq refus rapides, puis le dégradé, sans boucler", async () => {
+  const f = faireSemblant({ fournisseurs: null,
+    reponses: { "gemini-flash": { statut: 503 }, "gemini-flash-lite": { statut: 503 },
+                "openrouter": { statut: 503 } } });
+  try {
+    const r = await servir(requete(SUGG));
+    assertEquals(JSON.stringify(await r.json()), '{"indisponible":true}');
+    assertEquals(f.etages().length, 5, "chaque étage une fois, aucun deux fois");
+  } finally { f.rendre(); }
 });
