@@ -3320,19 +3320,99 @@ body.rphnette .rphrase{background:#15171e}
   .chpplace b{font-size:22px;font-weight:800;letter-spacing:-.4px}
   .chpplace span{font-size:13.5px;color:var(--muted)}
   .chpplace p{margin:8px 0 0}
-  .chptete{display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;min-height:48px;margin-top:8px;
-    text-align:left;border-top:1px solid var(--line)}
-  .chptete b{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px;font-weight:750}
-  .chptete span{flex:none;font-size:12.5px;color:var(--muted)}
-  .chpligne{display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;min-height:46px;padding:0 0 0 14px;
-    text-align:left;font-size:14.5px}
-  .chpligne b{font-weight:600}
-  .chpligne span{font-size:12.5px;color:var(--muted)}
-  .chpligne:disabled{opacity:.5}
-  .chpcoupe span{color:#ffb84d}
   .chpserie{display:flex;align-items:center;gap:12px;width:100%;padding:8px;margin-bottom:6px;text-align:left;
     border:1px solid var(--line);border-radius:12px}
   .chpserie.on{border-color:#5b9bff;background:rgba(91,155,255,.12)}
   .chpserie b{display:block;font-size:14.5px}
   .chpserie em{display:block;font-style:normal;font-size:12.5px;color:var(--muted)}
   .chpaff{flex:none;width:36px;height:54px;border-radius:5px;overflow:hidden;font-size:0}
+
+  /* ===== SPEC-13 lot C1 — Mes mangas (app-19). Préfixe `mga`. ===== */
+  .mgacces{display:flex;align-items:center;gap:11px;width:calc(100% - 32px);min-height:62px;margin:12px 16px 0;padding:11px 13px;
+    border-radius:12px;background:var(--surface) var(--px-verre);border:1px solid var(--px-bord);box-shadow:var(--px-ombre);
+    color:var(--text);text-align:left}
+  .mgacces:active{background-color:var(--surface2)}
+  .mgapile{display:flex;flex:none;color:#7fb0ff}
+  .mgapile > svg{width:26px;height:26px}
+  .mgapile .mgamini{width:26px;height:38px;border-radius:5px;border:2px solid var(--bg);margin-left:-10px;font-size:0;padding:0}
+  .mgapile .mgamini:first-child{margin-left:0}
+  .mgaerr{margin:0 0 16px}
+  .mgavide{padding:14px 0 18px}
+  .mgacarte{display:flex;gap:10px;align-items:center;padding:11px;margin-bottom:10px}
+  .mgaouvre{flex:1;min-width:0;display:flex;gap:13px;align-items:center;text-align:left;color:var(--text)}
+  .mgaouvre:disabled{opacity:.55}
+  .mgacarte .mgaaff{width:58px;height:86px;border-radius:8px}
+  .mgatxt{flex:1;min-width:0;display:block}
+  .mgatxt b{display:block;font-size:15.5px;font-weight:750;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .mgatxt span{display:block;font-size:12.5px;color:var(--muted);margin-top:1px}
+  .mgatxt .mgacoupe,.chpcoupe .mgatxt span{color:#ffb84d}
+  .mgabarre{display:block;height:4px;border-radius:3px;background:#262a35;margin-top:8px;overflow:hidden}
+  .mgabarre i{display:block;height:100%;background:#5b9bff}
+  .mgalire{flex:none;min-height:44px;padding:10px 13px;font-size:13.5px}
+  /* Pas `.ghost` : sur une carte premium, son fond sombre le rendait invisible. */
+  body .btn.mgacalme{background:rgba(91,155,255,.14);background-image:none;box-shadow:none;color:#a9c9ff;border:1px solid rgba(91,155,255,.38)}
+  .mgaajout{min-height:46px;margin-top:16px}
+  .mgatri{display:flex;justify-content:space-between;align-items:center;margin:-6px 0 6px;font-size:13.5px;color:var(--muted)}
+  .chpligne{display:flex;align-items:center;gap:4px;padding:10px 4px 10px 10px;margin-bottom:10px}
+  .mgavig{flex:none;width:52px;height:72px;border-radius:7px;overflow:hidden;display:grid;place-items:center;
+    background:var(--surface2);color:var(--muted);font-size:14px;font-weight:750}
+  .mgavig img{width:100%;height:100%;object-fit:cover;object-position:top}
+  .mgalu .mgavig{opacity:.5}
+  .mgacoche{flex:none;width:26px;height:26px;border-radius:50%;background:var(--ok);color:#08130d;display:grid;place-items:center}
+  .mgacoche svg{width:14px;height:14px}
+  .mgaplus{width:44px;height:44px}
+  .mgatrou{margin:2px 0 12px;padding:0 10px;font-size:13px;color:#ffb84d}
+  .mgafiche{margin:0 16px;padding:14px}
+  .mgafiche > b{font-size:16.5px;font-weight:750}
+  .mgafiche > p{margin:4px 0 14px}
+  .mgafiche .chpduo .btn.ghost{flex:none;padding:6px 18px;border:1px solid var(--line)}
+  .mgahaut{display:flex;gap:14px;align-items:center}
+  .mgahaut .mgavig{width:62px;height:88px}
+  .mgahaut .mgatxt b{font-size:16.5px}
+  .mgaresume{font-size:12.5px;font-weight:600;letter-spacing:0;text-transform:none;color:var(--muted)}
+
+  /* ===== SPEC-13 lot C1 — le lecteur (app-20). Préfixe `lct`. =====
+     Tout est en `absolute` dans un écran à la hauteur du téléphone, rien en `fixed` :
+     `.app` se transforme pendant le geste de retour (même raison que la découpe). */
+  .lctecran{position:relative;height:100vh;margin-bottom:-24px;overflow:hidden;background:#000;
+    -webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+  @supports (height:100dvh){ .lctecran{height:100dvh} }
+  .lctscene{position:absolute;inset:0;overflow:hidden;touch-action:none}
+  .lctbande{position:absolute;inset:0}
+  .lctdoux{transition:transform .22s cubic-bezier(.22,.7,.3,1)}
+  .lctpage{position:absolute;top:0;left:0;width:100%;height:100%;display:grid;grid-template:100%/100%;place-items:center;overflow:hidden}
+  .lctimg{flex:none}
+  .lctimg img{display:block;width:100%;-webkit-user-drag:none;pointer-events:none}
+  .lctmot{display:flex;flex-direction:column;align-items:center;gap:8px;width:100%;max-width:400px;padding:0 28px;text-align:center}
+  .lctmot > b{font-size:19px;font-weight:750;letter-spacing:-.3px}
+  .lctmot > span{font-size:14px;color:var(--muted)}
+  .lctmot .btn{width:100%;min-height:48px;margin-top:6px}
+  .lctmot .scnmot{margin:6px 0;text-align:left}
+  .lctici{margin-top:18px}
+  .lctrond{width:26px;height:26px;border-radius:50%;border:3px solid #2b3040;border-top-color:#5b9bff;animation:lcttour .9s linear infinite}
+  @keyframes lcttour{to{transform:rotate(360deg)}}
+  .lctcoche{width:52px;height:52px;border-radius:50%;background:var(--ok);color:#08130d;display:grid;place-items:center;margin-bottom:6px}
+  .lctcoche svg{width:26px;height:26px}
+  .lctfin > b{font-size:23px}
+  .lcthaut,.lctbas{position:absolute;left:0;right:0;background:rgba(10,11,17,.95);transition:opacity .18s,visibility .18s}
+  .lcthaut{top:0;display:flex;align-items:center;gap:4px;padding:calc(8px + var(--safe-t)) 8px 8px;border-bottom:1px solid var(--line)}
+  .lcthaut .iconbtn,.lctbas .iconbtn,.lctailleurs .iconbtn{width:44px;height:44px;color:#c3c9d6}
+  .lctbas .iconbtn:disabled{opacity:.3}
+  .lctnom{flex:1;min-width:0}
+  .lctnom span,.lctnom b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .lctnom span{font-size:12.5px;color:var(--muted)}
+  .lctnom b{font-size:16px;font-weight:700;line-height:1.2}
+  .lcttourner{flex:none;min-height:44px;padding:0 12px;color:#7fb0ff;font-size:14px;font-weight:650}
+  .lcttourner[hidden],.lctailleurs[hidden]{display:none}
+  .lctbas{bottom:0;padding:8px 12px calc(10px + var(--safe-b));border-top:1px solid var(--line)}
+  .lctbas:empty{display:none}
+  .lctrang{display:flex;align-items:center;gap:4px}
+  .lctrang input{flex:1;min-width:0;height:44px;margin:0;accent-color:#5b9bff}
+  .lctpied{display:flex;justify-content:space-between;padding:0 8px;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+  .lctpied b{font-size:14px;color:var(--text)}
+  .lctnu .lcthaut,.lctnu .lctbas{opacity:0;visibility:hidden}
+  .lctailleurs{position:absolute;left:16px;right:16px;bottom:calc(120px + var(--safe-b));display:flex;align-items:center;
+    padding:4px 4px 4px 16px;border-radius:14px;background:#1d2233;border:1px solid rgba(91,155,255,.45)}
+  .lctailleurs > button:first-child{flex:1;min-height:48px;text-align:left;font-size:15px;font-weight:700;color:#a9c9ff}
+  .lctailleurs span{display:block;font-size:12.5px;font-weight:500;color:var(--muted)}
+  @media (prefers-reduced-motion: reduce){ .lctrond{animation-duration:2.4s} .lctdoux{transition:none} }

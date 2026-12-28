@@ -167,6 +167,9 @@ function viewShow(){
 
   html += blocPlateformes('tv', s.id);
 
+  /* SPEC-13 lot C1 — le manga, juste au-dessus des épisodes. Vide pour les autres comptes. */
+  if(typeof blocManga === 'function') html += blocManga('tv', s.id);
+
   const toutVu = p.total > 0 && p.watched === p.total;
   html += '<div class="sectitle rowt">Épisodes'+
     '<button class="minibtn'+(toutVu?' on':'')+'" onclick="toggleToutVu('+s.id+')">'+

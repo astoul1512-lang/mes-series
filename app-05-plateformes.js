@@ -737,6 +737,7 @@ function viewMovie(){
   html += blocAVoir('movie', m.id);
   if(m.overview) html += '<div class="sectitle">Synopsis</div><div class="overview" style="margin-top:0">'+esc(m.overview)+'</div>';
   html += blocPlateformes('movie', m.id);
+  if(typeof blocManga === 'function') html += blocManga('movie', m.id);
   html += zoneCasting('movie', m.id);
   html += zoneRecos('movie', m.id);
   html += '<div style="height:30px"></div>';

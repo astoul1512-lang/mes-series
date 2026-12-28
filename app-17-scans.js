@@ -866,7 +866,7 @@ function scEtatRetire(e, ids){
 
 /* ======================= 6. L'écran « Vérifier la découpe » =======================
 
-   Il s'ouvre depuis « Mes chapitres » (app-18), pour les comptes inscrits. Il
+   Il s'ouvre depuis « Mes mangas » (app-19) et les fiches, pour les comptes inscrits. Il
    est plein écran (classe `accueil`), et son état vit ICI, en mémoire : quitter
    puis revenir retrouve les corrections ; recharger l'app les perd, et l'écran
    le dit. Il sert aussi à corriger un chapitre déjà enregistré (`scan.stocke`).

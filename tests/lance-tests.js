@@ -91,7 +91,7 @@ const FICHIERS = [
   'app-05-plateformes.js','app-06-serie.js','app-07-partage.js',
   'app-08-reglages.js','app-09-notifications.js','app-10-sorties.js','app-11-gouts.js',
   'app-12-recherche.js','app-13-inscription.js','app-14-ia.js','app-15-filtres.js','app-16-duel-plus.js',
-  'app-17-scans.js','app-18-chapitres.js'
+  'app-17-scans.js','app-18-chapitres.js','app-19-mangas.js','app-20-lecteur.js'
 ];
 
 /* ---------------------------------------------------------------------------

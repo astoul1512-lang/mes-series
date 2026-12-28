@@ -1129,6 +1129,9 @@ function sbSignOut(){
   /* Avant d'effacer la session : cet appareil ne doit plus recevoir les
      notifications du compte que l'on quitte. */
   if(typeof oublierAppareil === 'function') oublierAppareil();
+  /* SPEC-13 lot C1 — les planches gardées partent avec la session, tant qu'on sait
+     encore de quel compte elles sont. */
+  if(typeof scansOublierTout === 'function') scansOublierTout();
   db.auth = null; syncState='off'; saveDB();
   /* `go` plutôt que `render` : il remet les paramètres d'écran à zéro. Sans ça,
      une provenance laissée par l'écran précédent survivait à la déconnexion et
