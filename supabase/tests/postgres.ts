@@ -1,4 +1,4 @@
-// Jouer les migrations 021 et 022 sur un VRAI Postgres local (28/12/2026).
+// Jouer les migrations 021 à 023 sur un VRAI Postgres local (28/12/2026).
 //
 //     PG_PORT=54399 deno run -A supabase/tests/postgres.ts
 //
@@ -43,6 +43,7 @@ export class Pg {
 // Ce que Supabase fournit et qu'un Postgres nu n'a pas : les rôles, `auth.uid()`,
 // et surtout les droits par défaut, qui donnent TOUT à `anon` sur une table neuve.
 const R = new URL("../", import.meta.url).pathname;
+const MIGRATIONS = ["021_scans_acces", "022_scans_chapitres", "023_scans_lecture"];
 export const DECOR = `
 do $$ begin
  if not exists(select 1 from pg_roles where rolname='anon') then create role anon; create role authenticated; create role service_role bypassrls; end if; end $$;
@@ -62,14 +63,14 @@ create table public.cron_secrets(nom text primary key, valeur text not null, cre
 export async function neuve(nom: string) {
   const a = await Pg.ouvrir(); await a.q(`drop database if exists ${nom} with (force)`); await a.q(`create database ${nom}`); a.fermer();
   const p = await Pg.ouvrir(nom); await p.q(DECOR);
-  for (const f of ["021_scans_acces", "022_scans_chapitres"]) await p.q(await Deno.readTextFile(R + `migrations/${f}.sql`));
+  for (const f of MIGRATIONS) await p.q(await Deno.readTextFile(R + `migrations/${f}.sql`));
   return p;
 }
 if (import.meta.main) {
   const p = await neuve("essai");
-  for (const f of ["021_scans_acces", "022_scans_chapitres"]) await p.q(await Deno.readTextFile(R + `migrations/${f}.sql`));
+  for (const f of MIGRATIONS) await p.q(await Deno.readTextFile(R + `migrations/${f}.sql`));
   console.log("rejouées deux fois :", JSON.stringify(await p.q("select version,name from supabase_migrations.schema_migrations order by 1")), JSON.stringify(await p.q("select * from cron.job")));
-  for (const f of ["021_scans_acces", "022_scans_chapitres"]) {
+  for (const f of MIGRATIONS) {
     try { await p.q((await Deno.readTextFile(R + `tests/${f}.test.sql`)).replace(/^\\set.*$/m, "")); console.log("ok", f); }
     catch (e) { console.log("ÉCHEC", f, (e as Error).message); await p.q("rollback"); }
   }
