@@ -480,16 +480,17 @@ async function defilLu(nav, m, j){
   /* Chaque planche, dans les deux sens et couché : trois doubles pages tiennent à
      l'écran à la fois, c'est là qu'une planche en devient une autre. */
   for(let i = 0; i < 8; i++){
+    if(i === 7) await page.evaluate(id=> mgMarquer(id, false), uuid(10));      // la 7, défilée jusqu'en bas, l'a noté lu à bon droit
     await curseur(page, i + 1); await pause(120); const vu = [];
     await mode(page, 'Défilement'); vu.push((await t.ou())[1]);
     await page.setViewportSize({ width:844, height:390 }); await pause(200); vu.push((await t.ou())[1]);
     await page.setViewportSize({ width:390, height:844 }); await pause(200); vu.push((await t.ou())[1]);
-    /* Le doigt se pose, bouge à peine : la planche reste la même. */
-    await t.glisse(195, 420, 195, 408, 300); vu.push((await t.ou())[1]);
+    /* Avant de défiler : à la 7, un petit geste suffit à voir le bas de la dernière. */
+    t.ok(!await lue(page, uuid(10)), 'planche ' + (i + 1) + ' : tourner et changer de mode ne note pas « lu »');
+    /* Le doigt fait défiler un peu (moins de 15 points, le navigateur ignore le geste et le test ne dirait rien) : la planche reste la même. */
+    await t.glisse(195, 420, 195, 380, 300); vu.push((await t.ou())[1]);
     await mode(page, 'Page'); vu.push((await t.ou())[1]);
     t.egal(vu, [i, i, i, i, i], 'planche ' + (i + 1) + ' : la même en défilement, couché, redressé, et de retour en Page');
-    if(i === 7) break;
-    t.ok(!await lue(page, uuid(10)), 'et rien n\'est noté « lu »');
   }
   await page.evaluate(id=> mgMarquer(id, false), uuid(10)); await pause(200);
   await curseur(page, 1); await curseur(page, 8); await pause(200);
@@ -535,10 +536,43 @@ async function defilCoupe(nav, m, j){
   t.ok(await page.evaluate(()=> document.documentElement.scrollWidth <= innerWidth && document.getElementById('lctscene').scrollWidth <= innerWidth), 'couché, rien ne déborde');
   t.fin();
 }
+/* RELECTURE DU LOT C2a — un cas par défaut trouvé par quelqu'un qui n'avait pas écrit
+   le code. Tous rouges avant leur correction. */
+async function defilReleves(nav, m, j){
+  j.push('\n§13 — Relecture : zoom sur la dernière, rebond, élan sans doigt');
+  await m.dire({ chapitres:[chap(1), chap(3, { planches:[PLANCHES[0]] }), chap(5, { planches:[PAYSAGE] })] });
+  const t = await ouvrir(nav, m, 'oui', MOI, j); const { page } = t; await t.entrer(true); await t.serie();
+  await page.evaluate(()=> localStorage.setItem('ms.scans.modes', '{"tv:77":1}'));
+  await page.evaluate(id=> lcOuvrir(id), uuid(10)); await t.lit(0); await t.plein();
+  await curseur(page, 6); await pause(200);
+  await t.tape(195, 600, 80); await t.tape(195, 600); t.ok((await t.ou())[2] > 2 && !await lue(page, uuid(10)), 'zoomer sur la dernière planche ne la note pas « lue »');
+  await t.tape(195, 420, 80); await t.tape(195, 420); t.ok((await t.ou())[2] === 1 && !await lue(page, uuid(10)), 'dézoomer non plus');
+  await t.doigts([[170, 560], [220, 560]], [[90, 560], [300, 560]]); t.ok((await t.ou())[2] > 2 && !await lue(page, uuid(10)), 'ni en écartant deux doigts');
+  await t.glisse(195, 300, 195, 700); t.ok(!await lue(page, uuid(10)), 'ni en remontant agrandi');
+  for(let k = 0; k < 3; k++) await t.glisse(195, 700, 195, 200); t.ok(await lue(page, uuid(10)), 'mais la parcourir agrandie jusqu\'en bas, oui');
+  /* L'élan qui continue après le curseur, ou VoiceOver : aucun doigt dans la scène. */
+  await curseur(page, 2); await pause(700); await page.evaluate(()=> document.getElementById('lctscene').scrollBy(0, 1100)); await pause(200);
+  t.egal((await t.ou())[1], 3, 'un défilement sans doigt posé est suivi lui aussi');
+  await curseur(page, 2); await page.evaluate(()=> document.getElementById('lctscene').scrollBy(0, 300)); await pause(200);
+  t.egal((await t.ou())[1], 1, 'mais pas l\'élan qui restait au moment où le curseur se pose');
+  await curseur(page, 1); await pause(100); const h = await place(page, 0);
+  await page.setViewportSize({ width:844, height:390 }); await pause(200); await page.setViewportSize({ width:390, height:844 }); await pause(200);
+  t.egal(await place(page, 0), h, 'couché puis redressé, le début du chapitre retrouve sa place exacte');
+  /* Le rebond d'iOS en haut : le navigateur d'ici n'en a pas, on donne ses positions. */
+  await page.evaluate(id=> lcOuvrir(id), uuid(50)); await t.lit(0);
+  await page.evaluate(()=>{ const s = document.getElementById('lctscene'); let y = 0; Object.defineProperty(s, 'scrollTop', { configurable:true, get:()=> y, set:v=>{ y = v; } });
+    lc.main = true; [-20, -60, -30, 0].forEach(v=>{ y = v; lcDefiler(); }); delete s.scrollTop; });
+  t.ok(!await lue(page, uuid(50)), 'le rebond en haut d\'un chapitre très court ne le note pas « lu »');
+  await page.evaluate(id=> lcOuvrir(id), uuid(30)); await t.lit(0); await pause(500);
+  await page.evaluate(()=>{ document.getElementById('lctscene').scrollTop = 240; }); await pause(300); await t.tape(195, 420, 80); await t.tape(195, 420);
+  t.ok((await t.ou())[2] > 2 && (await t.ou())[1] === 0, 'agrandi près de la fin, on reste sur la planche');
+  await t.tape(195, 420, 80); await t.tape(195, 420); t.egal((await t.ou())[2], 1, 'et le zoom se referme');
+  t.fin();
+}
 
 (async ()=>{
   if(CAPTURES) fs.mkdirSync(CAPTURES, { recursive:true });
-  const nav = await chromium.launch(), port = 41000 + process.pid % 800 * 10, l = [autre, trouver, gestes, fins, reprise, limites, sortie, releves, relevesServeur, defilement, defilLu, defilCoupe]
+  const nav = await chromium.launch(), port = 41000 + process.pid % 800 * 10, l = [autre, trouver, gestes, fins, reprise, limites, sortie, releves, relevesServeur, defilement, defilLu, defilCoupe, defilReleves]
     .filter(f=> !process.env.SEUL || process.env.SEUL.split(',').includes(f.name));
   /* Une plage à part : les ports de spec13-chapitres.js, lancé en même temps, se
      chevauchaient avec ceux-ci. */

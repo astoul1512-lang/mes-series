@@ -657,14 +657,16 @@ function lcCaler(){
     const t = a + h * (l.f === null ? 0.5 : l.f);
     y = t < l.H ? t / 2 : t - l.H / 2;
   }
-  s.scrollTop = y; l.avant = s.scrollTop;
+  if(!l.i && l.f !== null && l.f <= 0.001) y = 0;      // tout en haut, on y reste
+  s.scrollTop = y; l.avant = l.pose = s.scrollTop; l.calage = Date.now();
   lcSuivre(l); lcPoser();
 }
 /* Où l'on en est dans la planche, pour y revenir après une rotation. */
 function lcSuivre(l){
   const t = l.z > 1 ? l.cy : lcRepere(l, document.getElementById('lctscene').scrollTop);
   if(l.main){
-    const i = lcSous(l, t);
+    /* Agrandi, on n'est jamais « à l'écran de fin » : le zoom ne s'y refermerait plus. */
+    const i = Math.min(lcSous(l, t), l.pl.length - (l.z > 1 ? 1 : 0));
     if(i !== l.i){ l.i = i; lcBarres(); if(i < l.pl.length) mgNoter(l.c, i, l.pl[i].cle); }
   }
   l.f = Math.max(0.001, Math.min(0.999, (t - l.T[l.i]) / (l.T[l.i + 1] - l.T[l.i])));
@@ -674,7 +676,14 @@ function lcDefiler(){
   if(!l || !s || !l.defil || l.phase !== 'pret' || !l.T) return;
   /* L'écran a tourné et on ne le sait pas encore : ces positions sont celles d'avant. */
   if(s.clientWidth !== l.W || s.clientHeight !== l.H){ l.z = 1; l.x = 0; return lcCaler(); }
-  const y = l.z > 1 ? l.cy : s.scrollTop, descend = y > l.avant + 0.5;
+  /* Un défilement sans doigt posé ici : l'élan d'avant le curseur, un reste de rotation,
+     VoiceOver. Juste après un calage on s'y tient ; plus tard, c'est bien une lecture. */
+  if(!l.main && Math.abs(s.scrollTop - l.pose) > 2){
+    if(Date.now() - l.calage < 500){ s.scrollTop = l.pose; return; }
+    l.main = true;
+  }
+  /* Borné : le rebond d'iOS passe au-delà des bords, et en revenir n'est pas avancer. */
+  const y = l.z > 1 ? l.cy : Math.max(0, Math.min(l.T[l.pl.length], s.scrollTop)), descend = y > l.avant + 0.5;
   l.avant = y; l.quand = Date.now();
   lcSuivre(l);
   /* « Lu » : le bas de la dernière planche est passé à l'écran, en descendant. */
@@ -686,14 +695,17 @@ function lcDefiler(){
 function lcLoupe(z, x, cy){
   const l = lc, s = document.getElementById('lctscene'), b = document.getElementById('lctbande');
   z = Math.max(1, Math.min(4, z));
-  if(l.z === 1 && z > 1){ l.cmax = lcCentre(l); l.avant = l.cmax; }
+  const change = z !== l.z;
+  if(l.z === 1 && z > 1) l.cmax = lcCentre(l);
   const demi = l.H / 2 / z, fin = l.T[l.pl.length], mx = l.W * (z - 1) / 2;
   l.x = Math.max(-mx, Math.min(mx, x));
   l.cy = Math.max(demi, Math.min(Math.max(fin - demi, l.cmax || 0), cy));
   l.z = z;
   s.classList.toggle('lctloupe', z > 1);
   s.scrollTop = Math.max(0, Math.min(fin, l.cy - l.H / 2));
-  if(z === 1){ b.style.transform = ''; l.x = 0; l.avant = s.scrollTop; }
+  /* Agrandir déplace le centre ; ce n'est pas avancer dans la planche. */
+  if(change) l.avant = z > 1 ? l.cy : s.scrollTop;
+  if(z === 1){ b.style.transform = ''; l.x = 0; }
   else{
     b.style.transformOrigin = '50% '+(s.scrollTop + l.H / 2)+'px';
     b.style.transform = 'translate('+l.x+'px,'+((s.scrollTop + l.H / 2 - l.cy) * z)+'px) scale('+z+')';
