@@ -8,6 +8,8 @@
    celui que le serveur d'authentification associe au jeton présenté, jamais un
    identifiant fourni dans la requête. Rien à passer, rien à falsifier. */
 
+import { effacerDossiers, ouvrirCoffre } from "../scans/coffre.ts";
+
 const URL_SB = Deno.env.get("SUPABASE_URL")!;
 const CLE_ADMIN = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 
@@ -68,7 +70,35 @@ Deno.serve(async (req: Request) => {
     if (!r.ok) throw new Error(`${chemin} : ${r.status} ${await r.text()}`);
   };
 
+  /* LES PLANCHES DE MANGA (migration 022, 28/12/2026), ET EN TOUT PREMIER. Elles
+     sont chez Backblaze : aucune cascade SQL ne les atteint, et la ligne qui les
+     désigne est la seule façon de les retrouver. Si Backblaze ne répond pas, on
+     s'arrête ICI : le compte et la bibliothèque restent entiers, la personne
+     peut réessayer. Seuls ses chapitres sont déjà marqués « à supprimer », et
+     le contrôle quotidien finira de les effacer.
+     Un compte sans chapitre ne parle jamais à Backblaze, et n'en dépend pas. */
+  const rpc = (nom: string, args: unknown) =>
+    fetch(`${URL_SB}/rest/v1/rpc/${nom}`, { method: "POST", headers: admin, body: JSON.stringify(args) });
+  const effacerScans = async () => {
+    const r = await rpc("scans_a_supprimer", { p_compte: uid });
+    /* 404 : la 022 n'est pas (ou plus) en base. Pas de table, pas d'images. */
+    if (r.status === 404) { await r.body?.cancel(); return; }
+    if (!r.ok) throw new Error(`chapitres : ${r.status}`);
+    const ids: string[] = await r.json();
+    if (ids.length) {
+      const o = ouvrirCoffre();
+      if ("absents" in o) throw new Error("images : stockage non configuré");
+      try { await effacerDossiers(o.coffre, ids.map((id) => id + "/")); }
+      catch { throw new Error("images non effacées, réessaie plus tard"); }
+      const e = await rpc("scans_effaces", { p_ids: ids });
+      if (!e.ok) throw new Error(`chapitres : ${e.status}`);
+    }
+    await efface(`scans_lecture?compte=eq.${uid}`);
+    await efface(`scans_autorises?compte=eq.${uid}`);
+  };
+
   try {
+    await effacerScans();
     await efface(`mes_series?user_id=eq.${uid}`);
     await efface(`abonnements?suiveur=eq.${uid}`);
     await efface(`abonnements?suivi=eq.${uid}`);
