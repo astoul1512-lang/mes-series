@@ -1,5 +1,5 @@
 /* ---------------------------------------------------------------------------
-   SPEC-13 lots C1 et C2a — TROUVER UN CHAPITRE ET LE LIRE.
+   SPEC-13 lots C1 et C2 — TROUVER UN CHAPITRE ET LE LIRE.
 
      BASE=http://localhost:8099 node tests/spec13-lecteur.js
 
@@ -80,14 +80,17 @@ async function ouvrir(nav, m, jeton, uid, journal, opts){
   t.entrer = async connu=>{
     await page.goto(BASE + '/index.html', { waitUntil:'load' });
     await page.waitForFunction(()=> typeof db !== 'undefined' && !document.body.classList.contains('booting'));
-    await page.evaluate(([jeton, uid, connu])=>{
+    await page.evaluate(([jeton, uid, connu, chaine])=>{
       if(connu) localStorage.setItem('ms.scans.v1', uid);
+      /* L'enchaînement est coupé hors du §14 : il prépare le chapitre suivant, et les
+         parcours d'avant comptent les planches téléchargées. */
+      if(!chaine) localStorage.setItem('ms.scans.reglages', '{"chaine":false}');
       db.auth = { token:jeton, uid:uid, email:'essai@example.invalid' }; db.proprio = uid;
       const S = (id, name, q)=> Object.assign({ id:id, name:name, seasons:[], genres:[], genre_ids:[], origin:['US'] }, q), A = { genres:['Animation'], genre_ids:[16], origin:['JP'], lang:'ja' };
       db.shows = { 77:S(77, 'Ballon Bleu', A), 78:S(78, 'Cap au Large', A), 79:S(79, '<img src=x onerror=window.pirate=1>', A), 80:S(80, 'Bureau des Pluies') };
       db.movies = { 90:{ id:90, title:'Le Dernier Phare', genres:[], genre_ids:[] }, 91:{ id:91, title:'Autre Film', genres:[], genre_ids:[] } };
       go('profile');
-    }, [jeton, uid, connu]);
+    }, [jeton, uid, connu, t.chaine]);
     await page.waitForTimeout(400);
   };
   t.va = async (v, p)=>{ await page.evaluate(([v, p])=> go(v, p), [v, p]); await page.waitForTimeout(450); };
@@ -573,9 +576,177 @@ async function defilReleves(nav, m, j){
   t.fin();
 }
 
+/* Les planches de Ballon Bleu téléchargées en entier sur l'appareil. */
+const complet = (page, n)=> page.evaluate(id=> !!lcComplet(id), uuid(n * 10));
+const auBout = async (t, n)=>{ await curseur(t.page, n); await pause(150); await t.tape(350, 420, 500); };
+async function enchaine(nav, m, j){
+  j.push('\n§14 — Enchaîner : le suivant préparé, le compte, « Rester ici »');
+  await m.dire({ chapitres:[chap(1, { planches:PLANCHES }), chap(2), chap(3), chap(5)] });
+  const t = await ouvrir(nav, m, 'oui', MOI, j); const { page } = t; t.chaine = true; await t.entrer(true); await t.serie();
+  const lus = ()=> t.scans.filter(q=> q.action === 'lire').length;
+  await page.evaluate(id=> lcOuvrir(id), uuid(10)); await t.lit(0); await t.plein();
+  await curseur(page, 7); await pause(600);
+  t.egal([lus(), await complet(page, 2)], [1, false], 'planche 7 sur 12 : rien n\'est encore préparé');
+  await t.tape(350, 420); await page.waitForFunction(id=> lcComplet(id), uuid(20), { timeout:8000 });
+  t.egal([lus(), await complet(page, 3)], [2, false], 'planche 8, à cinq de la fin : le suivant est préparé, un seul');
+  await t.tape(350, 420); await t.tape(350, 420); t.egal(lus(), 2, 'et demandé une seule fois');
+  t.egal((await t.ou())[0], uuid(10), 'sans bouger la lecture en cours');
+  await auBout(t, 12);
+  t.ok(/s'ouvre dans\s+[34]\s+s/.test((await t.texte('#lctbande .lctfin')).replace(/\s+/g, ' ')), 'l\'écran de fin compte');
+  await t.photo('30-compte');
+  await t.bouton('.lctfin', 'Rester ici').click(); await pause(4200);
+  t.egal((await t.ou()).slice(0, 2), [uuid(10), 12], '« Rester ici » : on reste');
+  await t.photo('31-rester');
+  await t.serie(); await page.evaluate(id=> lcOuvrir(id), uuid(10)); await t.lit(0); await auBout(t, 12);
+  /* Un glissement, pas un toucher : à cette hauteur, le doigt tomberait sur « Rester ici ». */
+  await t.glisse(120, 200, 300, 205); t.egal(await page.evaluate(()=> [lc.i, !!(lc.compte && lc.compte.id), !!lc.reste]), [11, false, false], 'revenir à la dernière planche arrête le compte');
+  await t.tape(350, 420, 100); const d = Date.now();
+  await page.waitForFunction(id=> lc && lc.id === id, uuid(20), { timeout:8000 });
+  t.ok(Date.now() - d > 2700 && Date.now() - d < 4600, 'sinon le chapitre 2 s\'ouvre au bout de 3,5 s (' + (Date.now() - d) + ' ms)');
+  await t.lit(0); await pause(500);
+  t.egal(await page.evaluate(id=> { const x = mgLecture(scChapitre(id)); return x ? x.maj || 0 : 0; }, uuid(20)), 0, 'il n\'est pas noté « commencé » tant que rien n\'est tourné');
+  t.egal(await lue(page, uuid(10)), true, 'et le chapitre 1 est « lu »');
+  await page.evaluate(()=> history.back()); await pause(600); t.egal(await t.vue(), 'chapitres', 'le retour rend la liste');
+  /* Le doigt posé retient l'ouverture. */
+  await page.evaluate(id=> lcOuvrir(id), uuid(20)); await t.lit(0); await auBout(t, 6); await page.waitForFunction(()=> lc.compte && lc.compte.id, null, { timeout:8000 });
+  await t.brut('touchStart', [[195, 200]]); await pause(4300); t.egal((await t.ou())[0], uuid(20), 'un doigt posé : l\'écran ne change pas dessous');
+  await t.brut('touchEnd', []); await page.waitForFunction(id=> lc.id === id, uuid(30), { timeout:3000 }); t.ok(true, 'le doigt levé, le chapitre 3 s\'ouvre');
+  /* Le trou. */
+  await t.lit(0); await t.plein(); const n = lus(); await auBout(t, 6); await pause(4200);
+  t.egal([(await t.ou())[0], lus(), await complet(page, 5)], [uuid(30), n, false], 'il manque le 4 : ni ouvert, ni préparé');
+  t.fin();
+}
+async function enchaineNon(nav, m, j){
+  j.push('\n§15 — Ne pas enchaîner : app quittée, réglage, limite, réseau');
+  await m.dire({ chapitres:[chap(1), chap(2)] });
+  const t = await ouvrir(nav, m, 'oui', MOI, j); const { page } = t; t.chaine = true; await t.entrer(true); await t.serie();
+  const lus = ()=> t.scans.filter(q=> q.action === 'lire').length;
+  const cacher = v=> page.evaluate(v=>{ Object.defineProperty(document, 'visibilityState', { configurable:true, get:()=> v }); document.dispatchEvent(new Event('visibilitychange')); }, v);
+  const vider = ()=> page.evaluate(async id=>{ await scOublier(id); lcJeterChapitre(id); }, uuid(20));
+  /* Rouvrir le chapitre déjà à l'écran ne fait rien : on repasse par la liste. */
+  const relire = async ()=>{ await t.serie(); await page.evaluate(id=> lcOuvrir(id), uuid(10)); await t.lit(0); await t.plein(); };
+  /* Limite du jour : 12 planches de trop pour préparer. */
+  await m.dire({ jour:2290 }); await relire(); const n = lus(); await auBout(t, 6); await pause(4000);
+  t.egal([(await t.ou())[0], lus()], [uuid(10), n], 'limite du jour : le suivant n\'est même pas demandé');
+  t.ok(/Limite du jour atteinte/.test(await t.texte('#lctbande .lctfin')), 'et l\'écran de fin le dit'); await t.photo('32-limite');
+  await m.dire({ jour:0 });
+  /* Réseau coupé avant la préparation. */
+  t.coupe = true; await relire(); await auBout(t, 6); await pause(4200);
+  t.egal([(await t.ou())[0], await page.evaluate(()=> !!(lc.compte && lc.compte.id))], [uuid(10), false], 'réseau coupé : pas de compte vers un chapitre absent');
+  t.coupe = false;
+  /* App quittée pendant le compte. */
+  await relire(); await auBout(t, 6); await page.waitForFunction(()=> lc.compte && lc.compte.id, null, { timeout:8000 });
+  t.ok(true, 'le réseau revenu, le compte part'); await cacher('hidden'); await pause(300); await cacher('visible'); await pause(4200);
+  t.egal((await t.ou())[0], uuid(10), 'app quittée puis rouverte : le compte ne repart pas');
+  /* App figée sans prévenir. */
+  await relire(); await auBout(t, 6); await page.evaluate(()=>{ const f = Date.now() + 1500; while(Date.now() < f); }); await pause(4200);
+  t.egal((await t.ou())[0], uuid(10), 'app figée sans prévenir : pareil');
+  /* Préparé, il s'ouvre même en avion. */
+  t.coupe = true; await relire(); await auBout(t, 6); await page.waitForFunction(id=> lc.id === id, uuid(20), { timeout:6000 }); await t.lit(0); t.ok(true, 'déjà préparé, il s\'enchaîne sans réseau');
+  t.coupe = false;
+  /* Le réglage, et le défilement. */
+  await relire(); await page.locator('[aria-label="Réglages de lecture"]').click(); await pause(400); await t.photo('33-reglages');
+  await page.locator('#lctchaine').click(); t.egal(await page.locator('#lctchaine').getAttribute('aria-pressed'), 'false', 'l\'enchaînement se coupe');
+  await page.evaluate(()=> closeSheet()); await pause(500); t.egal(await t.vue(), 'lecteur', 'fermer les réglages laisse le lecteur');
+  await vider(); const k = lus(); await auBout(t, 6); await pause(4200);
+  t.egal([(await t.ou())[0], lus()], [uuid(10), k], 'coupé : ni ouvert, ni préparé'); t.ok(!/Rester ici/.test(await t.texte('#lctbande .lctfin')), 'et « Rester ici » disparaît');
+  await page.evaluate(()=>{ lcRegler({ chaine:true }); localStorage.setItem('ms.scans.modes', '{"tv:77":1}'); });
+  await relire(); await curseur(page, 6); await pause(700);
+  t.egal(await page.evaluate(()=> !!(lc.compte && lc.compte.id)), false, 'défilement : pas de compte tant que la dernière planche se lit');
+  t.egal(await complet(page, 2), false, 'poser le curseur ne prépare rien : on cherche une page, on ne lit pas');
+  for(let i = 0; i < 4; i++) await t.glisse(195, 700, 195, 150);
+  await page.waitForFunction(id=> lc.id === id, uuid(20), { timeout:7000 }); await t.lit(0); t.ok(await page.evaluate(()=> lc.defil), 'en bas : le suivant s\'ouvre, toujours en défilement');
+  t.fin();
+}
+async function enchaineReleves(nav, m, j){
+  j.push('\n§17 — Relecture : la liste change, la réponse se perd, l\'app se fige');
+  const t = await ouvrir(nav, m, 'oui', MOI, j); const { page } = t; t.chaine = true;
+  const lus = id=> t.scans.filter(q=> q.action === 'lire' && (!id || q.id === id)).length, jour = async ()=> page.evaluate(async ()=>{ await chargerChapitres(true); return (scEtatConnu().jour || { planches:0 }).planches; });
+  const compte = ()=> page.waitForFunction(()=> lc.compte && lc.compte.id, null, { timeout:8000 });
+  const fin = async ()=> (await t.texte('#lctbande .lctfin')).replace(/\s+/g, ' ');
+  /* Un monde neuf à chaque cas, et rien de gardé sur l'appareil. */
+  const neuf = async l=>{ await t.va('profile'); await page.evaluate(()=> lcOublier()); t.avant = t.apres = null; await m.dire({ vide:1 }); await m.dire({ chapitres:l }); await page.evaluate(()=> chargerChapitres(true)); await t.serie(); t.scans.length = 0; };
+  /* Une lecture d'un cas précédent est retenue, et rouvre plus loin : on repart de la première. */
+  const lire = async n=>{ await page.evaluate(id=> lcOuvrir(id), uuid(n * 10)); await t.lit(); await page.evaluate(()=> lcAller(0)); await t.lit(0); await t.plein(); };
+  const supprimer = ()=> page.evaluate(async id=>{ await scServeur({ action:'supprimer', id }); await chargerChapitres(true); }, uuid(20));
+  const pret = ()=> page.waitForFunction(id=> lcComplet(id), uuid(20), { timeout:8000 });
+  await m.dire({ chapitres:[chap(1), chap(2), chap(3)] }); await t.entrer(true); await t.serie();
+
+  await lire(1); await t.tape(350, 420); await pret(); await supprimer(); await auBout(t, 6); await pause(4000);
+  t.ok((await t.ou())[0] === uuid(10) && /Il te manque le chapitre 2/.test(await fin()), 'le 2 préparé puis supprimé ailleurs : le 3 ne s\'ouvre pas');
+  await neuf([chap(1), chap(2)]); await lire(1); await auBout(t, 6); await compte(); await supprimer(); await pause(4000);
+  t.ok((await t.ou())[0] === uuid(10) && /Tu es à jour/.test(await fin()), 'supprimé PENDANT le compte : on reste, et l\'écran le dit');
+  await neuf([chap(1), chap(2)]); await lire(1); await t.tape(350, 420); await pret();
+  await m.dire({ chapitres:[chap(1.5, { id:uuid(15) })], jour:2299 }); await page.evaluate(()=> chargerChapitres(true)); const n = lus(); await auBout(t, 6); await pause(4000);
+  t.egal([(await t.ou())[0], lus() - n], [uuid(10), 0], 'un 1,5 ajouté entre-temps, limite atteinte : ni ouvert, ni demandé');
+
+  for(const defil of [false, true]){
+    await neuf([chap(1), chap(2)]); await page.evaluate(d=> localStorage.setItem('ms.scans.modes', d ? '{"tv:77":1}' : '{}'), defil); await lire(1);
+    t.avant = async (v, q)=>{ if(v !== '/scans' || JSON.parse(q.postData()).action !== 'lire') return null; await fetch(m.u + v, { method:'POST', headers:{ Authorization:q.headers().authorization }, body:q.postData() }); return { status:504, json:{ erreur:'delai' } }; };
+    if(defil) for(let i = 0; i < 9; i++) await t.glisse(195, 700, 195, 150); else for(let i = 0; i < 6; i++) await t.tape(350, 420, 500);
+    await pause(500); t.egal([lus(uuid(20)) <= 2, await jour() <= 18], [true, true], 'réponse perdue après avoir été comptée : une seule reprise, ' + (defil ? 'en défilement' : 'en mode Page') + ' (' + lus(uuid(20)) + ')');
+  }
+  await neuf([chap(1), chap(2)]); await page.evaluate(()=> localStorage.removeItem('ms.scans.modes')); await lire(1); t.apres = async (v, q)=>{ if(/"lire"/.test(q.postData())) await pause(1200); };
+  await curseur(page, 6); await t.tape(350, 420, 200); await page.evaluate(()=>{ const f = Date.now() + 2500; while(Date.now() < f); }); await pause(4700);
+  t.egal((await t.ou())[0], uuid(10), 'app figée pendant la préparation : rien ne s\'ouvre au réveil');
+
+  await neuf([chap(1), chap(2)]); await page.evaluate(()=> lcRegler({ chaine:false })); await lire(1); await auBout(t, 6);
+  await page.locator('#lctregler').click(); await pause(400); await page.locator('.lctregl .lctmodes button', { hasText:'Défilement' }).click(); await pause(300);
+  t.egal(await page.locator('.lctregl .lctmodes [aria-pressed=true]').innerText(), 'Défilement', 'réglages ouverts sur la fin : le mode choisi est montré');
+  await page.locator('.lctregl .lctmodes button', { hasText:'Page' }).click(); await page.locator('#lctchaine').click(); await page.evaluate(()=> closeSheet());
+  await page.waitForFunction(id=> lc && lc.id === id, uuid(20), { timeout:9000 }); t.ok(true, 'rallumé sur la fin : le compte part à la fermeture');
+
+  await neuf([chap(1), chap(2)]); await page.evaluate(()=>{ window.mettre = Cache.prototype.put; Cache.prototype.put = ()=> Promise.reject(new DOMException('plein', 'QuotaExceededError')); });
+  await page.evaluate(id=> lcOuvrir(id), uuid(10)); await t.lit(0); await pause(800); await auBout(t, 6); await page.waitForFunction(id=> lc && lc.id === id, uuid(20), { timeout:9000 }); await t.lit(0); await t.tape(350, 420); await t.lit(1);
+  t.egal([lus(uuid(20)), await jour()], [1, 12], 'appareil plein : le chapitre préparé n\'est ni redemandé ni recompté'); await page.evaluate(()=>{ Cache.prototype.put = window.mettre; });
+
+  await neuf([chap(1), chap(2)]); await lire(1); let g; const barre = new Promise(f=> g = f); t.apres = async (v, q)=>{ if(/"etat"/.test(q.postData())) await barre; };
+  await t.tape(350, 420, 100); await page.evaluate(()=> history.back()); await pause(600); g(); await pause(800);
+  t.egal(lus(uuid(20)), 0, 'lecteur quitté avant la demande : elle ne part pas');
+
+  await neuf([chap(1), chap(2)]); await lire(2); await t.serie();
+  await page.evaluate(async id=>{ const x = lcIndex()[id]; x.plein = false; lcGarderIndex(); await (await caches.open('scans-lecture')).delete(lcAdresse(id, x.pl[5][0])); }, uuid(20));
+  await lire(1); await m.dire({ jour:2292 }); await auBout(t, 6); await compte(); t.ok(true, 'une seule planche manque : la limite n\'est pas annoncée à tort');
+  /* Le focus, sur ce même compte. */
+  t.ok(/va s'ouvrir/.test(await page.locator('.lctfin [role=status]').textContent()), 'VoiceOver est prévenu une fois');
+  await t.bouton('.lctfin', 'Rester ici').focus(); await page.keyboard.press('Enter'); await pause(200);
+  t.egal(await page.evaluate(()=> document.activeElement.textContent), 'Chapitre suivant', '« Rester ici » rend le focus au bouton suivant');
+
+  await neuf([chap(1, { planches:PLANCHES }), chap(2)]); t.lent = 1500; await page.evaluate(id=> lcOuvrir(id), uuid(10)); await page.waitForFunction(()=> lc.phase === 'pret'); await page.evaluate(()=> lcRester(lc));
+  await t.serie(); await page.evaluate(id=> lcOuvrir(id), uuid(10)); await pause(300); t.egal(await page.evaluate(()=> [!!lc.encours, !!lc.reste]), [true, false], '« Rester ici » ne survit pas à une nouvelle lecture');
+  t.lent = 0; await neuf([chap(1), chap(2)]); t.coupe = true; await page.evaluate(id=> lcOuvrir(id), uuid(10)); await pause(700);
+  t.ok(!await page.locator('#lctregler').isVisible(), 'pas de bouton Réglages sur un écran d\'erreur'); t.coupe = false;
+  t.fin();
+}
+async function lumiere(nav, m, j){
+  j.push('\n§16 — La luminosité ne change que le lecteur');
+  await m.dire({ chapitres:[chap(1), chap(2)] });
+  const t = await ouvrir(nav, m, 'oui', MOI, j); const { page } = t; await t.entrer(true); await t.serie();
+  const voile = ()=> page.evaluate(()=> +(+getComputedStyle(document.getElementById('lctvoile')).opacity).toFixed(2));
+  await page.evaluate(id=> lcOuvrir(id), uuid(10)); await t.lit(0); await t.plein();
+  t.egal(await voile(), 0, 'au départ, aucun voile');
+  await page.locator('[aria-label="Réglages de lecture"]').click(); await pause(400);
+  await page.locator('.lctregl input').evaluate(e=>{ e.value = 40; e.dispatchEvent(new Event('input')); }); await pause(100);
+  t.egal(await voile(), .6, 'au plus sombre, on voit encore'); await t.photo('34-sombre');
+  t.ok(await page.evaluate(()=>{ const a = document.querySelector('.lctregl'), r = a.getBoundingClientRect(); return r.right <= innerWidth && a.scrollWidth <= a.clientWidth + 1; }), 'rien ne déborde');
+  await page.locator('.lctregl .lctmodes button', { hasText:'Défilement' }).click(); await pause(400);
+  t.egal(await page.evaluate(()=> [lc.defil, lc.i]), [true, 0], 'le mode se change aussi d\'ici');
+  await page.evaluate(()=> closeSheet()); await pause(500);
+  await t.tape(195, 420); t.ok(await page.evaluate(()=> document.getElementById('lctecran').classList.contains('lctnu')), 'le voile ne prend pas les touchers'); await t.tape(195, 420);
+  await page.evaluate(()=> history.back()); await pause(600);
+  t.egal([await t.vue(), await page.locator('#lctvoile').count()], ['chapitres', 0], 'le lecteur quitté, plus de voile');
+  await page.evaluate(id=> lcOuvrir(id), uuid(10)); await t.lit(0); t.egal(await voile(), .6, 'rouvert, le réglage est retenu');
+  await page.setViewportSize({ width:844, height:390 }); await pause(300);
+  await page.evaluate(()=>{ lcRegler({ chaine:true, lum:100 }); lcEclairer(100); }); await curseur(page, 6); await pause(200);
+  for(let i = 0; i < 12 && !await page.evaluate(()=> lcFini(lc)); i++) await t.glisse(422, 275, 422, 70);
+  t.ok(await page.evaluate(()=>{ const f = document.querySelector('.lctfin'); if(!f) return false; return [...f.querySelectorAll('.btn')].filter(b=> getComputedStyle(b).visibility !== 'hidden').every(b=>{ const r = b.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }); }), 'couché, les boutons de fin tiennent dans l\'écran');
+  await t.photo('35-fin-couche');
+  t.fin();
+}
+
 (async ()=>{
   if(CAPTURES) fs.mkdirSync(CAPTURES, { recursive:true });
-  const nav = await chromium.launch(), port = 41000 + process.pid % 800 * 10, l = [autre, trouver, gestes, fins, reprise, limites, sortie, releves, relevesServeur, defilement, defilLu, defilCoupe, defilReleves]
+  const nav = await chromium.launch(), port = 41000 + process.pid % 800 * 10, l = [autre, trouver, gestes, fins, reprise, limites, sortie, releves, relevesServeur, defilement, defilLu, defilCoupe, defilReleves, enchaine, enchaineNon, enchaineReleves, lumiere]
     .filter(f=> !process.env.SEUL || process.env.SEUL.split(',').includes(f.name));
   /* Une plage à part : les ports de spec13-chapitres.js, lancé en même temps, se
      chevauchaient avec ceux-ci. */
