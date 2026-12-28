@@ -146,7 +146,7 @@ function viewLecteur(){
     '<div class="lcthaut" id="lcthaut"><button class="iconbtn" aria-label="Quitter la lecture" onclick="goBack()">'+I.back+'</button>'+
       '<div class="lctnom"><span>'+esc(c ? scNomFiche(c.type, c.fiche) : '')+'</span><b>'+(c ? 'Chapitre '+esc(scNum(c.numero)) : 'Chapitre')+'</b></div>'+
       '<button class="lcttourner" id="lcttourner" onclick="lcTourner()" hidden>Tourner</button>'+
-      '<button class="iconbtn" aria-label="Réglages de lecture" onclick="lcOuvrirReglages()">'+LC_CURSEURS+'</button></div>'+
+      '<button class="iconbtn" id="lctregler" aria-label="Réglages de lecture" onclick="lcOuvrirReglages()">'+LC_CURSEURS+'</button></div>'+
     '<div class="lctailleurs" id="lctailleurs" hidden></div>'+
     '<div class="lctbas" id="lctbas"></div></div>';
 }
@@ -188,11 +188,13 @@ function lcPlanches(pl){
   return r;
 }
 async function lcDemarrer(id){
+  const suite = lc && lc.suite;
   lcFermer();
-  const c = scChapitre(id), vol = lcVols[id];
+  const c = scChapitre(id), vol = lcVols[id] || (suite && suite.id === id && suite.volatile && suite.gen === lcGen ? suite : null);
   if(vol && c && vol.c.maj === c.maj){
     lc = vol; vol.ferme = false; vol.barres = true; vol.z = 1; vol.x = vol.y = 0; vol.tourne = false;
     vol.defil = lcModeDe(c); vol.f = null; vol.main = false;
+    Object.assign(vol, { reste:false, limite:false, echec:false, doigts:0, prepa:null });
     if(vol.phase === 'pret') vol.i = lcDepart(vol, mgLecture(c));
     lcDessiner(); lcVeiller();
     return;
@@ -391,6 +393,7 @@ function lcPoser(){
   l.pl.forEach((p, i)=>{ if(i < a2 || i > z2) p.im.forEach(x=> lcLacher(l, x.c)); });
   /* Sans toucher à la bande : une planche qui arrive ne coupe pas le geste en cours. */
   lcTransfo();
+  lcPeindreCompte(l);
 }
 /* Les planches à montrer, puis celles dont on garde l'image. */
 function lcPortee(l){
@@ -399,7 +402,7 @@ function lcPortee(l){
   return [a, z, a - 1, z + 1];
 }
 function lcEtatPage(l, i){
-  if(i >= l.pl.length) return 'fin' + JSON.stringify([l.c.numero, (mgApres(l.c, 1) || {}).id, !!l.compte, !!l.limite, lcReglages().chaine]);
+  if(i >= l.pl.length) return 'fin' + JSON.stringify([l.c.numero, (mgApres(l.c, 1) || {}).id, !!l.limite, lcReglages().chaine]);
   const p = l.pl[i], im = p.im.map(x=> l.img[x.c]);
   if(im.some(x=> x.e === 'rate')) return 'rate';
   p.im.forEach(x=> lcSortir(l, x.c));
@@ -439,6 +442,8 @@ function lcBarres(){
   const t = document.getElementById('lcttourner'), p = l.pl[l.i];
   t.hidden = l.defil || !(p && p.w > p.h); t.textContent = l.tourne ? 'Remettre droit' : 'Tourner';
   const b = document.getElementById('lctbas');
+  document.getElementById('lctregler').style.visibility = pret ? '' : 'hidden';
+  lcMarquerMode(l);                          // la feuille des réglages peut être ouverte sur l'écran de fin
   if(!pret || fin){ b.innerHTML = ''; return; }
   if(!b.firstChild){
     const pas = (sens, nom, trace)=> '<button class="iconbtn" aria-label="'+nom+'" onclick="lcVoisin('+sens+')"'+(mgApres(l.c, sens) ? '' : ' disabled')+'>'+
@@ -731,68 +736,96 @@ function lcLoupe(z, x, cy){
 /* ============================ 7. Le chapitre suivant ============================
 
    PRÉPARÉ D'AVANCE : un seul, à partir des cinq dernières planches, et seulement si
-   l'enchaînement est allumé. Le serveur compte un chapitre entier dès qu'on le demande :
-   le préparer trop tôt userait la limite du jour pour rien.
+   l'enchaînement est allumé. Le serveur compte un chapitre dès qu'on le demande, AVANT
+   de répondre : une réponse perdue est donc payée. On ne redemande pas à chaque page ;
+   une seule reprise, à l'écran de fin.
 
    ENCHAÎNÉ : 3,5 s sur l'écran de fin. Jamais par-dessus un chapitre manquant, ni si
    le suivant n'est pas prêt (limite du jour, réseau coupé), ni après avoir quitté
-   l'app. L'ouvrir n'écrit rien : il n'est « commencé » qu'à la première page tournée. */
+   l'app. L'ouvrir n'écrit rien : il n'est « commencé » qu'à la première page tournée.
+
+   LA LISTE CHANGE PENDANT QU'ON LIT (relecture du 28/12) : un chapitre supprimé ou
+   ajouté ailleurs, et « le suivant est prêt » parlait d'un autre. La préparation dit
+   donc POUR QUI elle vaut, et chaque battement du compte le revérifie. */
 const LC_AVANT = 5, LC_COMPTE = 3500, LC_JOUR = { planches:2300, octets:900e6 };   // les limites de `scans`
 
-function lcVersLaFin(l){ if(l.i >= l.pl.length - LC_AVANT && !l.encours && !l.prepa) lcPreparer(l); }
-/* Rend vrai si le chapitre suivant peut s'ouvrir tout de suite. Une seule demande par
-   lecture ; une panne de réseau pourra être retentée à l'écran de fin. */
+/* Celui qu'on a le droit d'enchaîner : le suivant, sans trou. */
+function lcSuivant(l){ const s = mgApres(l.c, 1); return s && !mgManque(l.c.numero, s.numero) ? s : null; }
+function lcVersLaFin(l){ if(l.i >= l.pl.length - LC_AVANT && !l.encours) lcPreparer(l); }
+/* Rend l'identifiant du chapitre qui peut s'ouvrir tout de suite, ou rien. */
 function lcPreparer(l){
-  if(!lcReglages().chaine) return Promise.resolve(false);
-  return l.prepa || (l.prepa = lcFairePrepa(l).catch(()=> false).then(ok=>{ if(!ok && !l.limite) l.prepa = null; return ok; }));
+  const s = lcSuivant(l);
+  if(!s || !lcReglages().chaine) return Promise.resolve('');
+  if(l.prepa && l.prepaPour === s.id) return l.prepa;
+  if(l.limite){ l.limite = false; if(l === lc) lcPoser(); }
+  l.prepaPour = s.id;
+  const p = l.prepa = lcFairePrepa(l, s.id).catch(()=> '').then(id=>{ if(!id && !l.limite && l.prepa === p) l.prepa = null; return id; });
+  return p;
 }
-async function lcFairePrepa(l){
-  const pret = ()=>{ const s = mgApres(l.c, 1); return s && !mgManque(l.c.numero, s.numero) ? s : null; };
-  let s = pret();
-  if(!s) return false;
-  if(lcComplet(s.id)) return true;
-  if(navigator.onLine === false) return false;
-  if(!lcVols[s.id]){
+async function lcFairePrepa(l, id){
+  if(lcComplet(id) || (l.suite && l.suite.id === id)) return id;
+  if(navigator.onLine === false) return '';
+  let v = lcVols[id];
+  if(!v){
+    const faites = l.demandes || (l.demandes = {});
+    if((faites[id] || 0) >= (lcFini(l) ? 2 : 1)) return '';
     /* Ce qui a déjà été lu aujourd'hui, sur tous les appareils. Sans réponse, on
        s'abstient : mieux vaut un chapitre non préparé qu'une limite usée. */
     await chargerChapitres(true);
-    if(mesChapitres.err || l.gen !== lcGen || !(s = pret())) return false;
-    const j = scEtatConnu().jour || { planches:0, octets:0 }, x = lcIndex()[l.id];
-    if(j.planches + s.nb > LC_JOUR.planches || j.octets + s.octets > LC_JOUR.octets){ lcLimiter(l); return false; }
-    if((x ? x.octets : 0) + s.octets > LC_MAX) return false;
+    const reste = await lcManquantes(id), s = l === lc && lcSuivant(l);
+    if(mesChapitres.err || l.gen !== lcGen || !s || s.id !== id || !lcReglages().chaine) return '';
+    const j = scEtatConnu().jour || { planches:0, octets:0 }, x = lcIndex()[l.id], n = reste === null ? s.nb : reste;
+    if(j.planches + n > LC_JOUR.planches || j.octets + s.octets * n / s.nb > LC_JOUR.octets){ lcLimiter(l); return ''; }
+    if((x ? x.octets : 0) + s.octets > LC_MAX) return '';
+    v = lcVols[id];
+    if(!v){ faites[id] = (faites[id] || 0) + 1; v = lcNeuf(id, s); await lcLancer(v, id, s); }
   }
   /* Ouvert à la main entre-temps : il arrive déjà. */
-  let v = lcVols[s.id];
-  if(!v){ v = lcNeuf(s.id, s); await lcLancer(v, s.id, s); }
-  else while(v.phase === 'attente' && lcVols[s.id] === v) await new Promise(f=> setTimeout(f, 100));
+  while(v.phase === 'attente' && lcVols[id] === v) await new Promise(f=> setTimeout(f, 100));
   if(v.refus === 'jour') lcLimiter(l);
-  return v.phase === 'pret';
+  if(v.phase !== 'pret') return '';
+  /* Appareil plein, ses planches ne vivent qu'ici : `lcDemarrer` les reprendra au lieu
+     de les payer deux fois. */
+  l.suite = v;
+  return id;
+}
+/* Combien de planches d'un chapitre ne sont pas sur l'appareil ; null si aucune n'y est
+   connue. Le serveur ne compte que celles-là. */
+async function lcManquantes(id){
+  const x = lcIndex()[id], k = x && await lcOuvrirCache();
+  if(!k) return null;
+  const la = await Promise.all(x.pl.map(p=> k.match(lcAdresse(id, p[0]))));
+  return la.filter(r=> !r).length;
 }
 function lcLimiter(l){ l.limite = true; if(l === lc && l.phase === 'pret') lcPoser(); }
 
-function lcFini(l){ return l.i >= l.pl.length && (!l.defil || document.getElementById('lctscene').scrollTop >= l.T[l.pl.length] - 2); }
-async function lcAuBout(l){
-  if(l.compte || l.reste || l.attend || document.visibilityState === 'hidden') return;
-  l.attend = true;
-  const ok = await lcPreparer(l);
-  l.attend = false;
-  const s = l === lc && mgApres(l.c, 1);
-  if(!ok || !s || !lcReglages().chaine || !lcFini(l) || l.reste || document.visibilityState === 'hidden') return;
-  l.compte = { id:s.id, reste:LC_COMPTE, vu:Date.now(), t:setInterval(()=> lcCompterFin(l), 100) };
-  lcPoser();
+function lcFini(l){ return l.i >= l.pl.length && (!l.defil || (l === lc && document.getElementById('lctscene').scrollTop >= l.T[l.pl.length] - 2)); }
+/* Le battement part AVANT la préparation, pour voir l'app se figer pendant elle aussi.
+   Le compte, lui, ne s'affiche et ne descend qu'une fois le chapitre prêt (`id`). */
+function lcAuBout(l){
+  if(l.compte || l.reste || l.echec || document.visibilityState === 'hidden' || !lcReglages().chaine || !lcSuivant(l)) return;
+  const k = l.compte = { id:'', reste:LC_COMPTE, vu:Date.now(), t:setInterval(()=> lcCompterFin(l), 100) };
+  lcPreparer(l).then(id=>{
+    if(l.compte !== k) return;
+    if(!id){ lcArreter(l); l.echec = true; return; }      // rien de prêt : on ne redemande pas à chaque mouvement
+    k.id = id; if(l === lc) lcPoser();
+  });
 }
 function lcCompterFin(l){
   const k = l.compte, n = Date.now(), pas = n - k.vu;
   k.vu = n;
   /* L'app a été figée (écran verrouillé, autre app) : iOS ne prévient pas toujours. */
   if(l !== lc || view !== 'lecteur' || pas > 1000 || document.getElementById('sheet').classList.contains('show')) return lcRester(l);
-  /* Un doigt posé : l'écran ne change pas dessous. */
-  k.reste = Math.max(l.doigts ? 1 : 0, k.reste - pas);
-  if(k.reste > 0){ const e = document.getElementById('lctdans'); if(e) e.textContent = Math.ceil(k.reste / 1000); return; }
+  if(!k.id) return;
+  const s = lcSuivant(l);
+  if(!s || s.id !== k.id){ lcArreter(l); return lcAuBout(l); }
+  /* Un doigt posé, ou un retour en train de glisser : l'écran ne change pas dessous. */
+  k.reste = Math.max(l.doigts || glisseRetour.enCours() ? 1 : 0, k.reste - pas);
+  if(k.reste > 0) return lcPeindreCompte(l);
   lcArreter(l); lcOuvrir(k.id);
 }
 /* Revenir en arrière arrête le compte ; il repartira à la fin suivante. */
-function lcArreter(l){ if(!l.compte) return; clearInterval(l.compte.t); l.compte = null; if(l === lc) lcPoser(); }
+function lcArreter(l){ l.echec = false; if(!l.compte) return; clearInterval(l.compte.t); l.compte = null; if(l === lc) lcPoser(); }
 /* « Rester ici », ou app quittée : il ne repart plus. */
 function lcRester(l){ l.reste = true; lcArreter(l); }
 /* La place du compte est toujours prise : les boutons ne bougent pas quand il démarre
@@ -800,13 +833,25 @@ function lcRester(l){ l.reste = true; lcArreter(l); }
 function lcSuiteAuto(l, n){
   if(l.limite) return '<span>Limite du jour atteinte : tu pourras ouvrir le chapitre '+n+' cette nuit, vers 1 h ou 2 h.</span>';
   if(!lcReglages().chaine) return '<span>Suivant : chapitre '+n+'</span>';
-  return (l.compte ? '<span>Le chapitre '+n+' s\'ouvre dans <b id="lctdans">'+Math.ceil(l.compte.reste / 1000)+'</b> s</span>' : '<span>Suivant : chapitre '+n+'</span>')+
-    '<i class="lctjauge'+(l.compte ? ' lctva' : '')+'"></i>'+
-    '<button class="btn ghost lctrester"'+(l.compte ? '' : ' disabled')+' onclick="lcRester(lc)">Rester ici</button>';
+  return '<span id="lctcompte" data-n="'+n+'">Suivant : chapitre '+n+'</span><i class="lctjauge"></i>'+
+    '<button class="btn ghost lctrester" disabled onclick="lcRester(lc)">Rester ici</button><i class="lctdit" role="status"></i>';
 }
-document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState === 'hidden' && lc && lcEnCompte(lc)) lcRester(lc); });
-addEventListener('pagehide', ()=>{ if(lc && lcEnCompte(lc)) lcRester(lc); });
-function lcEnCompte(l){ return !!(l.compte || l.attend); }
+/* SUR PLACE : refaire l'écran retirerait un bouton sous le doigt, et ferait perdre sa
+   place à VoiceOver. Il entend une phrase au départ, pas un chiffre par seconde. */
+function lcPeindreCompte(l){
+  const t = document.getElementById('lctcompte');
+  if(!t) return;
+  const f = t.parentNode, b = f.querySelector('.lctrester'), n = t.dataset.n, k = l.compte && l.compte.id ? l.compte : null;
+  const mot = k ? 'Le chapitre ' + n + ' s\'ouvre dans ' + Math.ceil(k.reste / 1000) + ' s' : 'Suivant : chapitre ' + n;
+  if(t.textContent !== mot) t.textContent = mot;
+  if(b.disabled === !k) return;
+  const la = document.activeElement === b;
+  b.disabled = !k; f.querySelector('.lctjauge').classList.toggle('lctva', !!k);
+  f.querySelector('.lctdit').textContent = k ? 'Le chapitre ' + n + ' va s\'ouvrir. « Rester ici » pour l\'arrêter.' : '';
+  if(!k && la) f.querySelector('.btn:not(.lctrester)').focus();
+}
+document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState === 'hidden' && lc && lc.compte) lcRester(lc); });
+addEventListener('pagehide', ()=>{ if(lc && lc.compte) lcRester(lc); });
 
 /* ============================ 8. Les réglages ============================
 
@@ -829,13 +874,16 @@ function lcOuvrirReglages(){
   openSheet('<h3>Réglages de lecture</h3><div class="lctregl">'+
     '<p>Mode pour '+esc(scNomFiche(l.c.type, l.c.fiche))+'</p>'+lcBoutonsMode()+
     '<p id="lctlumnom">Luminosité du lecteur</p><input type="range" aria-labelledby="lctlumnom" min="'+LC_SOMBRE+'" max="100" value="'+r.lum+'" oninput="lcEclairer(+this.value)">'+
-    '<button class="reg" id="lctchaine" onclick="lcBasculerChaine()" aria-pressed="'+r.chaine+'"><span class="rtxt"><b>Enchaîner les chapitres</b><em>Le suivant s\'ouvre 3,5 s après la fin</em></span><span class="inter'+(r.chaine ? ' on' : '')+'"><i></i></span></button></div>');
+    '<button class="reg" id="lctchaine" onclick="lcBasculerChaine()" aria-pressed="'+r.chaine+'"><span class="rtxt"><b>Enchaîner les chapitres</b><em>Le suivant s\'ouvre 3,5 s après la fin</em></span><span class="inter'+(r.chaine ? ' on' : '')+'"><i></i></span></button></div>', 'lecture');
   lcMarquerMode(l);
 }
+/* Rallumé sur l'écran de fin : le compte part une fois la feuille fermée. */
+FERMETURES['lecture'] = ()=>{ if(lc && lc.phase === 'pret' && lcFini(lc)) lcAuBout(lc); };
 function lcEclairer(v){ lcRegler({ lum:v }); const e = document.getElementById('lctvoile'); if(e) e.style.opacity = lcVoile(); }
 function lcBasculerChaine(){
   const on = !lcReglages().chaine, b = document.getElementById('lctchaine');
   lcRegler({ chaine:on });
+  if(on && lc) lc.reste = lc.echec = false;
   b.setAttribute('aria-pressed', on); b.querySelector('.inter').classList.toggle('on', on);
   if(lc && lc.phase === 'pret') lcPoser();
 }

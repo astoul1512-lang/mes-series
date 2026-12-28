@@ -3411,6 +3411,7 @@ body.rphnette .rphrase{background:#15171e}
   .lctjauge.lctva::before{animation:lctva 3.5s linear both}
   @keyframes lctva{from{transform:scaleX(0)}}
   .lctmot .btn.lctrester:disabled{visibility:hidden}
+  .lctdit{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}   /* pour VoiceOver seul */
   .lctvoile{position:absolute;inset:0;background:#000;pointer-events:none}
   .sheet:has(.lctregl){background:transparent}      /* sinon le fond du panneau assombrit aussi : on règlerait à l'aveugle */
   .lctregl > p{margin:18px 0 8px;font-size:14px;font-weight:650}
