@@ -1,13 +1,16 @@
 "use strict";
 /* ===========================================================================
-   LE LECTEUR — SPEC-13, LOT C1 (28/12/2026)
+   LE LECTEUR — SPEC-13, LOTS C1 ET C2a (28/12/2026)
 
    SENS UNIQUE : de gauche à droite. La planche suivante est à DROITE, partout :
    le doigt, les bords, la barre. Aucun réglage.
 
-   TROIS PLANCHES DANS LA PAGE, jamais plus : la précédente, l'affichée, la
-   suivante. Décodée, une planche pèse environ 4,6 Mo ; soixante et une feraient
-   recharger l'app par iOS.
+   DEUX MODES. « Page » : une planche à la fois. « Défilement » : les planches collées
+   les unes sous les autres, dans un vrai défilement du navigateur (§6).
+
+   QUELQUES PLANCHES DANS LA PAGE, jamais plus : trois en mode Page, celles d'un écran
+   autour de l'affiché en défilement. Décodée, une planche pèse environ 4,6 Mo ;
+   soixante et une feraient recharger l'app par iOS.
 
    LE RETOUR EN ARRIÈRE part des 28 premiers points (`swipeBack`, app-02), et de là
    seulement. Partout ailleurs, glisser vers la droite rend la planche précédente.
@@ -50,7 +53,7 @@ function lcOublier(){
   lcGen++; lcFermer(); lcLocal = null; lcMenageFait = false;
   Object.keys(lcVols).forEach(k=>{ delete lcVols[k]; });
   Object.keys(lcVignettes).forEach(lcJeterVignette);
-  try{ localStorage.removeItem(LC_INDEX); }catch(e){}
+  try{ localStorage.removeItem(LC_INDEX); localStorage.removeItem(LC_MODES); }catch(e){}
   if(typeof caches !== 'undefined') caches.delete(LC_CACHE).catch(()=>{});
 }
 function lcJeterVignette(id){ if(lcVignettes[id]){ URL.revokeObjectURL(lcVignettes[id]); delete lcVignettes[id]; } }
@@ -184,11 +187,13 @@ async function lcDemarrer(id){
   const c = scChapitre(id), vol = lcVols[id];
   if(vol && c && vol.c.maj === c.maj){
     lc = vol; vol.ferme = false; vol.barres = true; vol.z = 1; vol.x = vol.y = 0; vol.tourne = false;
-    if(vol.phase === 'pret'){ vol.i = lcDepart(vol, mgLecture(c)); lcLue(vol); }
+    vol.defil = lcModeDe(c); vol.f = null; vol.main = false;
+    if(vol.phase === 'pret') vol.i = lcDepart(vol, mgLecture(c));
     lcDessiner(); lcVeiller();
     return;
   }
   const l = lc = { id:id, c:c, phase:'attente', pl:[], img:{}, urls:{}, i:0, z:1, x:0, y:0, barres:true, gen:lcGen,
+    defil:lcModeDe(c), f:null, main:false,
     connu:c && c.lecture ? c.lecture.maj : 0 };
   lcDessiner(); lcVeiller();
   lcVols[id] = l;
@@ -232,7 +237,7 @@ async function lcCharger(l, id, c){
   try{ if(navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(()=>{}); }catch(e){}
   l.pl = lcPlanches(pl);
   l.i = lcDepart(l, mgLecture(c)); l.phase = 'pret';
-  if(l === lc){ lcDessiner(); lcLue(l); }
+  if(l === lc) lcDessiner();
   if(Object.keys(l.urls).length) lcTelecharger(l, cache);
   if(!mesChapitres.quand || Date.now() - mesChapitres.quand > 15000) chargerChapitres(true); else lcAilleurs();
 }
@@ -294,7 +299,7 @@ async function lcTelecharger(l, cache){
   if(x && !l.volatile && Object.keys(l.img).every(k=> l.img[k].e === 'local')){ x.plein = true; lcGarderIndex(); lcChargerVignette(l.id); }
   if(l === lc) lcCompterRecu();
 }
-function lcArrivee(l, cle){ if(l === lc){ const i = lcRang(l, cle); if(Math.abs(i - l.i) <= 1) lcPoser(); lcCompterRecu(); } }
+function lcArrivee(l, cle){ if(l === lc){ const i = lcRang(l, cle); if(l.defil || Math.abs(i - l.i) <= 1) lcPoser(); lcCompterRecu(); } }
 /* Les planches ratées, avec des adresses neuves. Au retour du réseau, au réveil de
    l'écran, ou à la main. */
 async function lcRelancer(){
@@ -337,10 +342,14 @@ function lcLacher(l, cle){ const im = l.img[cle]; if(im.url){ URL.revokeObjectUR
 /* ============================ 4. Dessiner ============================ */
 
 function lcDessiner(){
-  const b = document.getElementById('lctbande');
+  const b = document.getElementById('lctbande'), s = document.getElementById('lctscene');
   if(!b || !lc) return;
-  if(lc.phase !== 'pret'){ b.innerHTML = lcMessage(lc); b.style.transform = ''; }
-  else{ b.innerHTML = ''; lcPoser(); lcPlacer(0); }
+  const defil = lc.defil && lc.phase === 'pret';
+  s.classList.toggle('lctdefil', defil); s.classList.toggle('lctloupe', defil && lc.z > 1);
+  b.classList.remove('lctdoux'); b.style.transform = '';
+  if(!defil){ b.style.height = ''; s.scrollTop = 0; }
+  if(lc.phase !== 'pret') b.innerHTML = lcMessage(lc);
+  else{ b.innerHTML = ''; if(defil) lcCaler(); else{ lcPoser(); lcPlacer(0); } }
   lcBarres();
 }
 function lcMessage(l){
@@ -359,32 +368,40 @@ function lcPoser(){
   const l = lc, b = document.getElementById('lctbande');
   if(!l || !b || l.phase !== 'pret') return;
   const n = l.pl.length, veut = {};
-  for(let i = Math.max(0, l.i - 1); i <= Math.min(n, l.i + 1); i++) veut[i] = lcEtatPage(l, i);
+  const [a, z, a2, z2] = l.vue = lcPortee(l);
+  for(let i = Math.max(0, a); i <= Math.min(n, z); i++) veut[i] = lcEtatPage(l, i);
   Array.from(b.children).forEach(el=>{ if(!(el.dataset.i in veut)) el.remove(); });
   Object.keys(veut).forEach(i=>{
     let el = b.querySelector('[data-i="'+i+'"]');
-    if(!el){ el = document.createElement('div'); el.className = 'lctpage'; el.dataset.i = i; el.style.left = (100 * i)+'%'; b.appendChild(el); }
+    if(!el){ el = document.createElement('div'); el.className = 'lctpage'; el.dataset.i = i; if(!l.defil) el.style.left = (100 * i)+'%'; b.appendChild(el); }
+    if(l.defil){ el.style.top = l.T[i]+'px'; el.style.height = (l.T[+i+1] - l.T[i])+'px'; }
     if(el.dataset.etat !== veut[i]){ el.dataset.etat = veut[i]; el.innerHTML = lcPage(l, +i); }
   });
   /* Les images hors de portée rendent leur mémoire. */
-  l.pl.forEach((p, i)=>{ if(Math.abs(i - l.i) > 2) p.im.forEach(x=> lcLacher(l, x.c)); });
+  l.pl.forEach((p, i)=>{ if(i < a2 || i > z2) p.im.forEach(x=> lcLacher(l, x.c)); });
   /* Sans toucher à la bande : une planche qui arrive ne coupe pas le geste en cours. */
   lcTransfo();
+}
+/* Les planches à montrer, puis celles dont on garde l'image. */
+function lcPortee(l){
+  if(!l.defil) return [l.i - 1, l.i + 1, l.i - 2, l.i + 2];
+  const y = document.getElementById('lctscene').scrollTop, a = lcSous(l, y - l.H), z = lcSous(l, y + 2 * l.H);
+  return [a, z, a - 1, z + 1];
 }
 function lcEtatPage(l, i){
   if(i >= l.pl.length) return 'fin' + JSON.stringify([l.c.numero, (mgApres(l.c, 1) || {}).id]);
   const p = l.pl[i], im = p.im.map(x=> l.img[x.c]);
   if(im.some(x=> x.e === 'rate')) return 'rate';
   p.im.forEach(x=> lcSortir(l, x.c));
-  return im.every(x=> x.url) ? 'ok ' + lcTaille(l, i).join() + im[0].url : 'attente';
+  return im.every(x=> x.url) ? 'ok ' + (l.defil ? '' : lcTaille(l, i).join()) + im[0].url : 'attente';
 }
 function lcPage(l, i){
   if(i >= l.pl.length) return lcFin(l);
   const p = l.pl[i], im = p.im.map(x=> l.img[x.c]);
   if(im.some(x=> x.e === 'rate')) return '<div class="lctmot"><b>Planche '+(i+1)+' non chargée</b><span>Vérifie ta connexion, puis réessaie.</span><button class="btn" onclick="lcRelancer()">Réessayer</button></div>';
   if(!im.every(x=> x.url)) return '<div class="lctmot" role="status"><i class="lctrond"></i><span>Planche '+(i+1)+'</span></div>';
-  const [w, h] = lcTaille(l, i);
-  return '<div class="lctimg" style="width:'+w+'px;height:'+h+'px">'+p.im.map((x, k)=>
+  const [w, h] = l.defil ? ['100%', '100%'] : lcTaille(l, i).map(x=> x+'px');
+  return '<div class="lctimg" style="width:'+w+';height:'+h+'">'+p.im.map((x, k)=>
     '<img alt="'+(k ? '' : 'Planche '+(i+1))+'" draggable="false" decoding="async" src="'+esc(im[k].url)+'" style="height:'+(100 * x.h * p.w / x.w / p.h)+'%">').join('')+'</div>';
 }
 function lcTaille(l, i){
@@ -410,7 +427,7 @@ function lcBarres(){
   const pret = l.phase === 'pret', n = l.pl.length, fin = pret && l.i >= n, i = Math.min(l.i, n - 1);
   e.classList.toggle('lctnu', pret && !l.barres && !fin);
   const t = document.getElementById('lcttourner'), p = l.pl[l.i];
-  t.hidden = !(p && p.w > p.h); t.textContent = l.tourne ? 'Remettre droit' : 'Tourner';
+  t.hidden = l.defil || !(p && p.w > p.h); t.textContent = l.tourne ? 'Remettre droit' : 'Tourner';
   const b = document.getElementById('lctbas');
   if(!pret || fin){ b.innerHTML = ''; return; }
   if(!b.firstChild){
@@ -418,8 +435,10 @@ function lcBarres(){
       '<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="'+trace+'"/></svg></button>';
     b.innerHTML = '<div class="lctrang">'+pas(-1, 'Chapitre précédent', 'M18 6v12l-9-6zM6 6v12')+
       '<input type="range" id="lctcurseur" aria-label="Planche" min="1" step="1" oninput="lcTenir(+this.value)" onchange="lcLacherCurseur(+this.value)">'+
-      pas(1, 'Chapitre suivant', 'M6 6v12l9-6zM18 6v12')+'</div><div class="lctpied"><b id="lctou"></b><span id="lctrecu"></span></div>';
+      pas(1, 'Chapitre suivant', 'M6 6v12l9-6zM18 6v12')+'</div><div class="lctpied"><span><b id="lctou"></b><i id="lctrecu"></i></span>'+
+      '<div class="lctmodes" role="group" aria-label="Mode de lecture"><button onclick="lcMode(false)">Page</button><button onclick="lcMode(true)">Défilement</button></div></div>';
   }
+  b.querySelectorAll('.lctmodes button').forEach((x, k)=> x.setAttribute('aria-pressed', String(!!k === l.defil)));
   const c = document.getElementById('lctcurseur');
   c.max = n; if(!l.tient){ c.value = i + 1; lcCompter(i + 1); }
   lcCompterRecu();
@@ -449,13 +468,15 @@ const LC_BORD = 28;      // le même que `swipeBack` : en deçà, le doigt quitt
 function lcZoome(){ return !!lc && lc.z > 1; }
 function lcPlacer(dx, doux){
   const b = document.getElementById('lctbande'), l = lc;
-  if(!b || !l) return;
+  if(!b || !l || l.defil) return;
   b.classList.toggle('lctdoux', !!doux);
   b.style.transform = 'translate3d(calc('+(-100 * l.i)+'% + '+dx+'px),0,0)';
   lcTransfo();
 }
 function lcTransfo(){
-  const l = lc, im = document.querySelector('#lctbande [data-i="'+l.i+'"] .lctimg');
+  const l = lc;
+  if(l.defil) return;
+  const im = document.querySelector('#lctbande [data-i="'+l.i+'"] .lctimg');
   if(im) im.style.transform = l.z > 1 || l.tourne ? 'translate('+l.x+'px,'+l.y+'px) scale('+l.z+')'+(l.tourne ? ' rotate(90deg)' : '') : '';
 }
 /* N'agrandit jamais vers le vide : la planche ne quitte pas les bords. */
@@ -472,13 +493,15 @@ function lcAller(i, doux){
   const l = lc;
   if(!l || l.phase !== 'pret') return;
   i = Math.max(0, Math.min(l.pl.length, i));
-  if(i === l.i) return lcPlacer(0, doux);
+  if(i === l.i && !l.defil) return lcPlacer(0, doux);
   l.i = i; l.z = 1; l.x = l.y = 0; l.tourne = false;
-  lcPoser(); lcPlacer(0, doux && !matchMedia('(prefers-reduced-motion: reduce)').matches); lcBarres();
+  if(l.defil){ l.f = null; lcCaler(); } else lcPoser();
+  lcPlacer(0, doux && !matchMedia('(prefers-reduced-motion: reduce)').matches); lcBarres();
   if(i < l.pl.length) mgNoter(l.c, i, l.pl[i].cle);
-  lcLue(l);
+  /* « Lu » se gagne en ARRIVANT au bout. Poser le curseur sur la dernière planche, y
+     reprendre sa lecture ou changer de mode n'est pas l'avoir lue. */
+  if(i >= l.pl.length || (doux && !l.defil && i === l.pl.length - 1)) mgFini(l.c);
 }
-function lcLue(l){ if(l.i >= l.pl.length - 1) mgFini(l.c); }
 function lcTourner(){ const l = lc; if(!l) return; l.tourne = !l.tourne; l.z = 1; l.x = l.y = 0; lcPoser(); lcBarres(); }
 
 /* Des évènements de pointeur : le doigt et la souris passent par le même chemin.
@@ -490,14 +513,22 @@ function lcArmer(s){
     return { d:Math.hypot(a.x - b.x, a.y - b.y) || 1, x:(a.x + b.x) / 2 - r.left - r.width / 2, y:(a.y + b.y) / 2 - r.top - r.height / 2 }; };
   const oublierTape = ()=>{ if(lc) clearTimeout(lc.touche); tape = 0; };
   s.addEventListener('gesturestart', e=> e.preventDefault());
+  /* En défilement, un doigt appartient au navigateur ; deux, à l'app. */
+  const deux = e=>{ if(lc && lc.defil && e.touches.length > 1 && e.cancelable) e.preventDefault(); };
+  s.addEventListener('touchstart', deux, { passive:false });
+  s.addEventListener('touchmove', deux, { passive:false });
+  s.addEventListener('wheel', ()=>{ if(lc) lc.main = true; }, { passive:true });
+  s.addEventListener('scroll', lcDefiler, { passive:true });
   s.addEventListener('pointerdown', e=>{
     if(!lc || lc.phase !== 'pret' || (e.pointerType === 'mouse' && e.button)) return;
+    lc.main = true;
     doigts.set(e.pointerId, { x:e.clientX, y:e.clientY });
     if(doigts.size === 1) g = { x:e.clientX, y:e.clientY, t:Date.now(), x0:lc.x, y0:lc.y, sorte:'', dx:0, bouton:!!e.target.closest('button'),
+      cy:lcCentre(lc), lance:lc.defil && Date.now() - (lc.quand || 0) < 120,      // poser le doigt pour arrêter l'élan n'est pas un appui
       bord:e.pointerType !== 'mouse' && e.clientX <= LC_BORD && lc.z === 1 };
     else if(doigts.size === 2 && lc.i < lc.pl.length && !(g && g.bord && g.sorte)){
       const m = milieu(); oublierTape();
-      g = { sorte:'pince', m:m, z:lc.z, x0:lc.x, y0:lc.y }; lcPlacer(0);
+      g = { sorte:'pince', m:m, z:lc.z, x0:lc.x, y0:lc.y, cy:lcCentre(lc) }; lcPlacer(0);
     }
   });
   s.addEventListener('pointermove', e=>{
@@ -507,6 +538,7 @@ function lcArmer(s){
     if(g.sorte === 'pince'){
       if(doigts.size < 2) return;
       const m = milieu(), z = Math.max(1, Math.min(4, g.z * m.d / g.m.d)), k = z / g.z;
+      if(lc.defil) return lcLoupe(z, m.x - (g.m.x - g.x0) * k, g.cy + g.m.y / g.z - m.y / z);
       return lcZoomer(z, m.x - (g.m.x - g.x0) * k, m.y - (g.m.y - g.y0) * k);
     }
     if(doigts.size > 1 || g.sorte === 'mort') return;
@@ -516,10 +548,11 @@ function lcArmer(s){
       oublierTape();
       /* Tournée, la planche se lit téléphone couché : « à droite » est en bas. */
       const u = lc.tourne ? dy : dx, v = lc.tourne ? dx : dy;
-      g.sorte = lc.z > 1 ? 'bouge' : g.bord || Math.abs(u) < Math.abs(v) ? 'mort' : 'page';
+      g.sorte = lc.z > 1 ? 'bouge' : lc.defil || g.bord || Math.abs(u) < Math.abs(v) ? 'mort' : 'page';
       if(g.sorte === 'mort') return;
       try{ s.setPointerCapture(e.pointerId); }catch(x){}
     }
+    if(g.sorte === 'bouge' && lc.defil) return lcLoupe(lc.z, g.x0 + dx, g.cy - dy / lc.z);
     if(g.sorte === 'bouge') return lcZoomer(lc.z, g.x0 + dx, g.y0 + dy);
     g.dx = lc.tourne ? dy : dx;
     if(!lc.tourne) lcPlacer((lc.i === 0 && dx > 0) || (lc.i === lc.pl.length && dx < 0) ? dx / 3 : dx);
@@ -530,27 +563,28 @@ function lcArmer(s){
     if(f.sorte === 'pince'){
       if(doigts.size) return;
       g = null;
-      if(lc.z < 1.08) lcZoomer(1, 0, 0);
+      if(lc.z < 1.08){ if(lc.defil) lcLoupe(1, 0, lcCentre(lc)); else lcZoomer(1, 0, 0); }
       return;
     }
     if(doigts.size) return;
     g = null;
-    if(e.type === 'pointercancel') return lcPlacer(0, true);
+    if(e.type === 'pointercancel'){ oublierTape(); return lcPlacer(0, true); }
     if(f.sorte === 'page'){
       const large = lc.tourne ? s.clientHeight : s.clientWidth, vite = Math.abs(f.dx) > 24 && Math.abs(f.dx) / (Date.now() - f.t) > 0.35;
       return lcAller(lc.i + (vite || Math.abs(f.dx) > large * 0.18 ? (f.dx < 0 ? 1 : -1) : 0), true);
     }
-    if(f.sorte || f.bouton || Date.now() - f.t > 500) return;
+    if(f.sorte || f.bouton || f.lance || Date.now() - f.t > 500) return;
     const r = s.getBoundingClientRect(), part = lc.tourne ? (f.y - r.top) / r.height : (f.x - r.left) / r.width;
-    if(lc.z === 1 && part > 0.7) return lcAller(lc.i + 1, true);
-    if(lc.z === 1 && part < 0.3) return lcAller(lc.i - 1, true);
+    if(lc.z === 1 && !lc.defil && part > 0.7) return lcAller(lc.i + 1, true);
+    if(lc.z === 1 && !lc.defil && part < 0.3) return lcAller(lc.i - 1, true);
     if(lc.i >= lc.pl.length) return;
     /* Au centre, un appui attend un quart de seconde : c'est peut-être le premier de
        deux. Sur les côtés, rien n'attend, et deux appuis tournent deux pages. */
     if(tape && Date.now() - tape < 300 && Math.hypot(f.x - tx, f.y - ty) < 40){
       oublierTape();
-      if(lc.z > 1) return lcZoomer(1, 0, 0);
       const x = f.x - r.left - r.width / 2, y = f.y - r.top - r.height / 2;
+      if(lc.defil) return lc.z > 1 ? lcLoupe(1, 0, lcCentre(lc)) : lcLoupe(2.2, -x * 1.2, lcCentre(lc) + y - y / 2.2);
+      if(lc.z > 1) return lcZoomer(1, 0, 0);
       return lcZoomer(2.2, -x * 1.2, -y * 1.2);
     }
     tape = Date.now(); tx = f.x; ty = f.y;
@@ -560,14 +594,126 @@ function lcArmer(s){
   s.addEventListener('pointerup', lever);
   s.addEventListener('pointercancel', lever);
 }
-addEventListener('resize', ()=>{ if(view === 'lecteur' && lc && lc.phase === 'pret'){ lc.z = 1; lc.x = lc.y = 0; lcPoser(); } });
+addEventListener('resize', ()=>{
+  if(view !== 'lecteur' || !lc || lc.phase !== 'pret') return;
+  lc.z = 1; lc.x = lc.y = 0;
+  if(lc.defil) lcCaler(); else lcPoser();
+});
 document.addEventListener('keydown', e=>{
   if(view !== 'lecteur' || !lc || e.target.closest('input')) return;
   if(e.key === 'ArrowRight') lcAller(lc.i + 1, true);
   if(e.key === 'ArrowLeft') lcAller(lc.i - 1, true);
 });
 
-/* ============================ 6. Lu sur un autre appareil ============================
+/* ============================ 6. Le défilement ============================
+
+   C'est le NAVIGATEUR qui fait défiler : l'élan d'iOS ne s'imite pas. La hauteur de
+   chaque planche est connue avant qu'elle arrive (le serveur la donne), sa place est
+   donc réservée : rien ne saute quand elle se dessine.
+
+   `l.T[i]` : le haut de la planche i ; après la dernière, l'écran de fin, haut d'un
+   écran. `l.main` : c'est l'utilisateur qui a bougé. Se replacer après une rotation ou
+   un changement de mode fait défiler aussi, et ne doit rien noter. */
+const LC_MODES = 'ms.scans.modes';
+function lcModes(){ try{ return JSON.parse(localStorage.getItem(LC_MODES)) || {}; }catch(e){ return {}; } }
+function lcModeDe(c){ return !!(c && lcModes()[c.type + ':' + c.fiche]); }
+/* Retenu par manga, sur cet appareil. « Page » par défaut. */
+function lcMode(defil){
+  const l = lc;
+  if(!l || l.phase !== 'pret' || l.defil === defil) return;
+  const m = lcModes(), k = l.c.type + ':' + l.c.fiche;
+  if(defil) m[k] = 1; else delete m[k];
+  try{ localStorage.setItem(LC_MODES, JSON.stringify(m)); }catch(e){}
+  l.defil = defil; l.f = null; l.z = 1; l.x = l.y = 0; l.tourne = false;
+  lcDessiner();
+}
+function lcMesurer(l){
+  const s = document.getElementById('lctscene');
+  l.W = s.clientWidth; l.H = s.clientHeight;
+  /* La première planche commence sous la barre du haut, pas derrière. */
+  let y = document.getElementById('lcthaut').offsetHeight;
+  l.T = [Math.round(y)];
+  l.pl.forEach(p=>{ y += l.W * p.h / p.w; l.T.push(Math.round(y)); });
+  l.T.push(l.T[l.pl.length] + l.H);
+  document.getElementById('lctbande').style.height = l.T[l.pl.length + 1]+'px';
+}
+function lcSous(l, y){ let i = 0; while(i < l.pl.length && l.T[i + 1] <= y) i++; return i; }
+/* Le point qu'on lit : le milieu de l'écran. Tout en haut du chapitre, il part du bord
+   et descend deux fois plus vite, sinon deux doubles pages d'affilée ouvriraient le
+   chapitre sur la deuxième. */
+function lcRepere(l, y){ return y + Math.min(l.H / 2, Math.max(0, y)); }
+function lcCentre(l){ return !l.defil || !l.T ? 0 : l.z > 1 ? l.cy : document.getElementById('lctscene').scrollTop + l.H / 2; }
+/* Remettre l'écran sur la planche `l.i` : à son haut, ou là où l'on en était dedans
+   (`l.f`) quand l'écran vient de changer de taille. */
+function lcCaler(){
+  const l = lc, s = document.getElementById('lctscene');
+  if(!l || !s) return;
+  l.main = false; s.classList.remove('lctloupe');
+  document.getElementById('lctbande').style.transform = '';
+  lcMesurer(l);
+  const a = l.T[l.i], h = l.T[l.i + 1] - a;
+  let y = Math.max(0, a - l.T[0]);
+  if(l.f !== null || lcSous(l, lcRepere(l, y)) !== l.i){
+    const t = a + h * (l.f === null ? 0.5 : l.f);
+    y = t < l.H ? t / 2 : t - l.H / 2;
+  }
+  if(!l.i && l.f !== null && l.f <= 0.001) y = 0;      // tout en haut, on y reste
+  s.scrollTop = y; l.avant = l.pose = s.scrollTop; l.calage = Date.now();
+  lcSuivre(l); lcPoser();
+}
+/* Où l'on en est dans la planche, pour y revenir après une rotation. */
+function lcSuivre(l){
+  const t = l.z > 1 ? l.cy : lcRepere(l, document.getElementById('lctscene').scrollTop);
+  if(l.main){
+    /* Agrandi, on n'est jamais « à l'écran de fin » : le zoom ne s'y refermerait plus. */
+    const i = Math.min(lcSous(l, t), l.pl.length - (l.z > 1 ? 1 : 0));
+    if(i !== l.i){ l.i = i; lcBarres(); if(i < l.pl.length) mgNoter(l.c, i, l.pl[i].cle); }
+  }
+  l.f = Math.max(0.001, Math.min(0.999, (t - l.T[l.i]) / (l.T[l.i + 1] - l.T[l.i])));
+}
+function lcDefiler(){
+  const l = lc, s = document.getElementById('lctscene');
+  if(!l || !s || !l.defil || l.phase !== 'pret' || !l.T) return;
+  /* L'écran a tourné et on ne le sait pas encore : ces positions sont celles d'avant. */
+  if(s.clientWidth !== l.W || s.clientHeight !== l.H){ l.z = 1; l.x = 0; return lcCaler(); }
+  /* Un défilement sans doigt posé ici : l'élan d'avant le curseur, un reste de rotation,
+     VoiceOver. Juste après un calage on s'y tient ; plus tard, c'est bien une lecture. */
+  if(!l.main && Math.abs(s.scrollTop - l.pose) > 2){
+    if(Date.now() - l.calage < 500){ s.scrollTop = l.pose; return; }
+    l.main = true;
+  }
+  /* Borné : le rebond d'iOS passe au-delà des bords, et en revenir n'est pas avancer. */
+  const y = l.z > 1 ? l.cy : Math.max(0, Math.min(l.T[l.pl.length], s.scrollTop)), descend = y > l.avant + 0.5;
+  l.avant = y; l.quand = Date.now();
+  lcSuivre(l);
+  /* « Lu » : le bas de la dernière planche est passé à l'écran, en descendant. */
+  if(l.main && descend && (l.z > 1 ? y + l.H / 2 / l.z : y + l.H) >= l.T[l.pl.length] - 1) mgFini(l.c);
+  if(lcPortee(l).join() !== l.vue.join()) lcPoser();
+}
+/* La loupe. `cy` : la hauteur du chapitre qui est au centre de l'écran. Agrandi, le
+   doigt fait avancer `cy` : on lit donc toute la suite sans dézoomer. */
+function lcLoupe(z, x, cy){
+  const l = lc, s = document.getElementById('lctscene'), b = document.getElementById('lctbande');
+  z = Math.max(1, Math.min(4, z));
+  const change = z !== l.z;
+  if(l.z === 1 && z > 1) l.cmax = lcCentre(l);
+  const demi = l.H / 2 / z, fin = l.T[l.pl.length], mx = l.W * (z - 1) / 2;
+  l.x = Math.max(-mx, Math.min(mx, x));
+  l.cy = Math.max(demi, Math.min(Math.max(fin - demi, l.cmax || 0), cy));
+  l.z = z;
+  s.classList.toggle('lctloupe', z > 1);
+  s.scrollTop = Math.max(0, Math.min(fin, l.cy - l.H / 2));
+  /* Agrandir déplace le centre ; ce n'est pas avancer dans la planche. */
+  if(change) l.avant = z > 1 ? l.cy : s.scrollTop;
+  if(z === 1){ b.style.transform = ''; l.x = 0; }
+  else{
+    b.style.transformOrigin = '50% '+(s.scrollTop + l.H / 2)+'px';
+    b.style.transform = 'translate('+l.x+'px,'+((s.scrollTop + l.H / 2 - l.cy) * z)+'px) scale('+z+')';
+  }
+  lcDefiler();
+}
+
+/* ============================ 7. Lu sur un autre appareil ============================
 
    On propose, on ne saute jamais : la planche ne bouge pas sous le doigt. */
 function lcAilleurs(){

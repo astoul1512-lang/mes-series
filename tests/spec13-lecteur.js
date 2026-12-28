@@ -1,5 +1,5 @@
 /* ---------------------------------------------------------------------------
-   SPEC-13 lot C1 — TROUVER UN CHAPITRE ET LE LIRE.
+   SPEC-13 lots C1 et C2a — TROUVER UN CHAPITRE ET LE LIRE.
 
      BASE=http://localhost:8099 node tests/spec13-lecteur.js
 
@@ -62,7 +62,9 @@ async function ouvrir(nav, m, jeton, uid, journal, opts){
     /* `avant` peut répondre à la place du serveur, `apres` retarde sa réponse. */
     const autre = t.avant && await t.avant(vers, q);
     if(autre) return r.fulfill(Object.assign({ headers:cors }, autre)).catch(()=>{});
-    const x = await fetch(m.u + vers, { method:'POST', headers:{ Authorization:q.headers().authorization }, body:q.postData() }), corps = await x.text();
+    const x = await fetch(m.u + vers, { method:'POST', headers:{ Authorization:q.headers().authorization }, body:q.postData() }).catch(()=> null);
+    if(!x) return r.abort().catch(()=>{});      // parcours fini, son faux serveur est arrêté : un dernier envoi ne fait pas tomber les autres
+    const corps = await x.text();
     if(t.apres) await t.apres(vers, q);
     return r.fulfill({ status:x.status, headers:Object.assign({ 'content-type':'application/json' }, cors), body:corps }).catch(()=>{});
   });
@@ -71,7 +73,8 @@ async function ouvrir(nav, m, jeton, uid, journal, opts){
     if(t.coupe || (t.b2coupe !== null && t.b2 >= t.b2coupe)) return r.abort();
     const rang = ++t.b2;
     if(t.lent && rang > 1) await new Promise(f=> setTimeout(f, t.lent));
-    const x = await fetch(m.u + '/b2?u=' + encodeURIComponent(q.url()));
+    const x = await fetch(m.u + '/b2?u=' + encodeURIComponent(q.url())).catch(()=> null);
+    if(!x) return r.abort().catch(()=>{});
     return r.fulfill({ status:x.status, headers:Object.assign({ 'content-type':'image/webp' }, cors), body:Buffer.from(await x.arrayBuffer()) }).catch(()=>{});
   });
   t.entrer = async connu=>{
@@ -412,9 +415,168 @@ async function relevesServeur(nav, m, j){
   t.fin();
 }
 
+/* ------------------------------------------------------------------------
+   LOT C2a — LE DÉFILEMENT. Les touchers sont vrais : c'est le navigateur qui fait
+   défiler, comme sur l'iPhone, et l'app ne fait qu'écouter. */
+const haut = page=> page.evaluate(()=>{ const s = document.getElementById('lctscene'); return Math.round(s.scrollTop); });
+const lue = (page, id)=> page.evaluate(id=> mgLecture(scChapitre(id)).lu, id);
+/* Où est la planche i à l'écran. */
+const place = (page, i)=> page.evaluate(i=>{ const e = document.querySelector('#lctbande [data-i="' + i + '"]'); if(!e) return null; const r = e.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.bottom)]; }, i);
+const curseur = (page, v)=> page.locator('#lctcurseur').evaluate((e, v)=>{ e.value = v; e.dispatchEvent(new Event('input')); e.dispatchEvent(new Event('change')); }, v);
+const mode = async (page, nom)=>{ await page.locator('.lctmodes button', { hasText:nom }).click(); await pause(350); };
+
+async function defilement(nav, m, j){
+  j.push('\n§10 — Défilement : planches collées, sans saut, gestes, zoom');
+  const L = []; for(let i = 0; i < 61; i++) L.push(i === 3 || i === 4 ? PAYSAGE : PLANCHES[i % 12]);
+  await m.dire({ chapitres:[chap(1, { planches:L }), chap(2)] });
+  const t = await ouvrir(nav, m, 'oui', MOI, j); const { page } = t; await t.entrer(true); await t.serie();
+  t.lent = 500; await page.evaluate(id=> lcOuvrir(id), uuid(10)); await t.lit(0);
+  t.egal(await page.locator('.lctmodes [aria-pressed="true"]').innerText(), 'Page', 'le mode Page par défaut');
+  await mode(page, 'Défilement'); await t.photo('20-defilement');
+  const barre = await page.evaluate(()=> document.getElementById('lcthaut').getBoundingClientRect().bottom);
+  t.egal((await place(page, 0))[0], Math.round(barre), 'la première planche commence sous la barre du haut');
+  t.egal((await place(page, 1))[0], (await place(page, 0))[1], 'les planches sont collées');
+  /* Les planches arrivent une à une : aucune ne pousse les autres. */
+  const avant = [await haut(page), await place(page, 1), await page.evaluate(()=> document.getElementById('lctscene').scrollHeight)];
+  await pause(1500);
+  t.egal([await haut(page), await place(page, 1), await page.evaluate(()=> document.getElementById('lctscene').scrollHeight)], avant, 'une planche qui arrive ne fait rien sauter');
+  t.lent = 0;
+  await t.glisse(195, 700, 195, 300); t.ok(await haut(page) > 300, 'le doigt fait défiler');
+  await t.glisse(300, 420, 100, 425); t.egal([(await t.ou())[0], await t.vue()], [uuid(10), 'lecteur'], 'glisser de côté ne tourne rien');
+  const y = await haut(page); await t.tape(350, 420); t.egal(await haut(page), y, 'toucher à droite ne tourne pas de planche');
+  t.ok(await page.evaluate(()=> document.getElementById('lctecran').classList.contains('lctnu')), 'un toucher cache les barres');
+  await t.photo('21-plein-ecran');
+  /* Le curseur traverse tout : combien d'images au pire ? */
+  await t.plein(); let pire = 0, vives = 0; await t.tape(195, 420);
+  for(let v = 1; v <= 58; v += 3){ await curseur(page, v); await pause(60);
+    const x = await page.evaluate(()=> [document.querySelectorAll('#lctbande img').length, Object.values(lc.img).filter(x=> x.url).length]); pire = Math.max(pire, x[0]); vives = Math.max(vives, x[1]); }
+  t.ok(pire <= 12 && vives <= 14, '61 planches : jamais plus de ' + pire + ' images dans la page, ' + vives + ' en mémoire');
+  await curseur(page, 20); await pause(300);
+  t.egal([(await t.ou())[1], (await place(page, 19))[0]], [19, Math.round(barre)], 'le curseur pose la planche 20 en haut de l\'écran');
+  /* Zoom : on lit la suite sans dézoomer. */
+  await t.tape(195, 420, 80); await t.tape(195, 420); t.egal((await t.ou())[2], 2.2, 'deux touchers : zoom'); await t.photo('22-zoom');
+  const c1 = await page.evaluate(()=> [lc.cy, lc.x]); await t.glisse(300, 600, 200, 300);
+  const c2 = await page.evaluate(()=> [lc.cy, lc.x]); t.ok(Math.abs(c2[0] - c1[0] - 300 / 2.2) < 8 && c2[1] < c1[1], 'zoomé, le doigt déplace l\'image, en largeur et en hauteur');
+  for(let k = 0; k < 4; k++) await t.glisse(200, 700, 200, 150);
+  t.ok((await t.ou())[1] > 19, 'zoomé, on avance jusqu\'à la planche suivante');
+  await t.glisse(10, 420, 300, 425); t.egal(await t.vue(), 'lecteur', 'zoomé, même parti du bord, il ne quitte pas');
+  const iz = (await t.ou())[1]; await t.tape(195, 420, 80); await t.tape(195, 420); t.egal((await t.ou()).slice(1), [iz, 1], 'deux touchers : taille normale, même planche');
+  t.egal(await page.evaluate(()=> document.getElementById('lctbande').style.transform), '', 'et plus aucune transformation');
+  await t.doigts([[170, 420], [220, 420]], [[90, 420], [300, 420]]); t.ok((await t.ou())[2] > 2.5 && (await t.ou())[1] === iz, 'écarter deux doigts agrandit');
+  await t.doigts([[60, 420], [330, 420]], [[180, 420], [210, 420]]); t.egal((await t.ou()).slice(1), [iz, 1], 'les resserrer rend la taille normale');
+  await t.glisse(195, 700, 195, 400); t.ok(await haut(page) > 0 && (await t.ou())[2] === 1, 'et le doigt fait de nouveau défiler');
+  await page.evaluate(()=> render()); await pause(150); const h1 = await haut(page); await page.evaluate(()=>{ lcInstaller(); }); await pause(150);
+  t.ok(Math.abs(await haut(page) - h1) <= 1, 'une synchronisation ne bouge pas la lecture');
+  const ici = (await t.ou())[1];
+  await t.glisse(10, 420, 300, 425); await pause(700); t.egal(await t.vue(), 'chapitres', 'glisser depuis le bord gauche : retour à la liste');
+  await page.evaluate(id=> lcOuvrir(id), uuid(10)); await t.lit(ici);
+  t.egal([await page.evaluate(()=> lc.defil), (await place(page, ici))[0]], [true, Math.round(barre)], 'rouvrir : même mode, même planche, à son début');
+  await page.evaluate(id=> lcOuvrir(id), uuid(20)); await t.lit(0); t.egal(await page.evaluate(()=> lc.defil), true, 'le mode est retenu pour tout le manga');
+  t.fin();
+}
+async function defilLu(nav, m, j){
+  j.push('\n§11 — Changer de mode, tourner le téléphone, « lu »');
+  const D = PAYSAGE, V = PLANCHES;
+  await m.dire({ chapitres:[chap(1, { planches:[D, D, V[0], V[1], V[2], D, D, D] }), chap(2, { fiche:78, id:uuid(781) }), chap(3, { planches:[V[0]] })] });
+  const t = await ouvrir(nav, m, 'oui', MOI, j); const { page } = t; await t.entrer(true); await t.serie();
+  await page.evaluate(id=> lcOuvrir(id), uuid(10)); await t.lit(0); await t.plein();
+  /* Chaque planche, dans les deux sens et couché : trois doubles pages tiennent à
+     l'écran à la fois, c'est là qu'une planche en devient une autre. */
+  for(let i = 0; i < 8; i++){
+    if(i === 7) await page.evaluate(id=> mgMarquer(id, false), uuid(10));      // la 7, défilée jusqu'en bas, l'a noté lu à bon droit
+    await curseur(page, i + 1); await pause(120); const vu = [];
+    await mode(page, 'Défilement'); vu.push((await t.ou())[1]);
+    await page.setViewportSize({ width:844, height:390 }); await pause(200); vu.push((await t.ou())[1]);
+    await page.setViewportSize({ width:390, height:844 }); await pause(200); vu.push((await t.ou())[1]);
+    /* Avant de défiler : à la 7, un petit geste suffit à voir le bas de la dernière. */
+    t.ok(!await lue(page, uuid(10)), 'planche ' + (i + 1) + ' : tourner et changer de mode ne note pas « lu »');
+    /* Le doigt fait défiler un peu (moins de 15 points, le navigateur ignore le geste et le test ne dirait rien) : la planche reste la même. */
+    await t.glisse(195, 420, 195, 380, 300); vu.push((await t.ou())[1]);
+    await mode(page, 'Page'); vu.push((await t.ou())[1]);
+    t.egal(vu, [i, i, i, i, i], 'planche ' + (i + 1) + ' : la même en défilement, couché, redressé, et de retour en Page');
+  }
+  await page.evaluate(id=> mgMarquer(id, false), uuid(10)); await pause(200);
+  await curseur(page, 1); await curseur(page, 8); await pause(200);
+  t.ok(!await lue(page, uuid(10)), 'le curseur posé sur la dernière planche ne suffit pas, en Page');
+  await mode(page, 'Défilement'); await page.setViewportSize({ width:844, height:390 }); await pause(250); await page.setViewportSize({ width:390, height:844 }); await pause(250);
+  await curseur(page, 7); await curseur(page, 8); await pause(200);
+  t.ok(!await lue(page, uuid(10)), 'ni en défilement, ni en tournant le téléphone dessus');
+  await page.evaluate(()=> goBack()); await pause(900); await page.evaluate(id=> lcOuvrir(id), uuid(10)); await t.lit(7);
+  t.ok(!await lue(page, uuid(10)), 'ni en y reprenant sa lecture');
+  await t.glisse(195, 400, 195, 600); t.ok(!await lue(page, uuid(10)), 'remonter depuis la fin non plus');
+  for(let k = 0; k < 4; k++) await t.glisse(195, 700, 195, 200);
+  t.ok(await lue(page, uuid(10)), 'défiler jusqu\'en bas de la dernière : « lu »');
+  t.ok(/Chapitre 1 terminé/.test(await t.texte('.lctfin')) && (await t.ou())[1] === 8, 'puis l\'écran de fin'); await t.photo('23-fin');
+  t.ok(/manque le chapitre 2/.test(await t.texte('.lctfin')), 'qui annonce le chapitre manquant');
+  for(let k = 0; k < 4; k++) await t.glisse(195, 300, 195, 700);
+  t.ok((await t.ou())[1] < 7 && await lue(page, uuid(10)), 'revenir en arrière après la fin : le chapitre reste « lu »');
+  await page.evaluate(()=> goBack()); await pause(1300);
+  t.egal((await m.dire()).chapitres[0].lecture.lu, true, 'en base aussi');
+  /* Une seule planche : l'ouvrir n'est pas la lire. */
+  await page.evaluate(id=> lcOuvrir(id), uuid(30)); await t.lit(0); t.ok(!await lue(page, uuid(30)), 'un chapitre d\'une planche n\'est pas « lu » en s\'ouvrant');
+  await t.glisse(195, 700, 195, 100); t.ok(await lue(page, uuid(30)), 'mais en le faisant défiler');
+  /* L'autre manga n'a pas changé de mode. */
+  await page.evaluate(id=> lcOuvrir(id), uuid(781)); await t.lit(0); t.egal(await page.evaluate(()=> lc.defil), false, 'un autre manga reste en mode Page');
+  await curseur(page, 6); await t.lit(5); t.ok(!await lue(page, uuid(781)), 'curseur sur la dernière');
+  await t.tape(350, 420); t.ok(await lue(page, uuid(781)), 'puis tourner la page : « lu »');
+  await t.tape(40, 420); await t.tape(40, 420); t.ok((await t.ou())[1] === 4 && await lue(page, uuid(781)), 'revenir en arrière après la fin : toujours « lu »');
+  await page.evaluate(()=> sbSignOut()); await pause(300); t.egal(await page.evaluate(()=> localStorage.getItem('ms.scans.modes')), null, 'la déconnexion oublie les modes');
+  t.fin();
+}
+async function defilCoupe(nav, m, j){
+  j.push('\n§12 — Défilement : hors connexion, planche manquante, couché');
+  await m.dire({ chapitres:[chap(1, { planches:PLANCHES })] });
+  const t = await ouvrir(nav, m, 'oui', MOI, j); const { page } = t; await t.entrer(true); await t.serie();
+  await page.evaluate(()=> localStorage.setItem('ms.scans.modes', '{"tv:77":1}'));
+  t.b2coupe = 4; await page.evaluate(id=> lcOuvrir(id), uuid(10)); await t.lit(0); await pause(700);
+  await curseur(page, 6); await pause(300); t.ok(/non chargée/.test(await page.locator('[data-i="5"]').innerText()), 'une planche jamais arrivée le dit, à sa place'); await t.photo('24-manquante');
+  t.b2coupe = null; const h = await haut(page); await page.locator('[data-i="5"] button').click(); await t.plein(); await pause(200);
+  t.egal(await haut(page), h, '« Réessayer » la remplit sans rien bouger');
+  t.coupe = true; await t.glisse(195, 700, 195, 200); const i = (await t.ou())[1]; t.ok(i > 5, 'en avion, on continue');
+  await page.evaluate(()=> goBack()); await pause(900); await page.evaluate(id=> lcOuvrir(id), uuid(10)); await t.lit(i);
+  t.ok(true, 'et on reprend à la même planche');
+  await page.setViewportSize({ width:844, height:390 }); await pause(300); await t.photo('25-couche');
+  t.ok(await page.evaluate(()=> document.documentElement.scrollWidth <= innerWidth && document.getElementById('lctscene').scrollWidth <= innerWidth), 'couché, rien ne déborde');
+  t.fin();
+}
+/* RELECTURE DU LOT C2a — un cas par défaut trouvé par quelqu'un qui n'avait pas écrit
+   le code. Tous rouges avant leur correction. */
+async function defilReleves(nav, m, j){
+  j.push('\n§13 — Relecture : zoom sur la dernière, rebond, élan sans doigt');
+  await m.dire({ chapitres:[chap(1), chap(3, { planches:[PLANCHES[0]] }), chap(5, { planches:[PAYSAGE] })] });
+  const t = await ouvrir(nav, m, 'oui', MOI, j); const { page } = t; await t.entrer(true); await t.serie();
+  await page.evaluate(()=> localStorage.setItem('ms.scans.modes', '{"tv:77":1}'));
+  await page.evaluate(id=> lcOuvrir(id), uuid(10)); await t.lit(0); await t.plein();
+  await curseur(page, 6); await pause(200);
+  await t.tape(195, 600, 80); await t.tape(195, 600); t.ok((await t.ou())[2] > 2 && !await lue(page, uuid(10)), 'zoomer sur la dernière planche ne la note pas « lue »');
+  await t.tape(195, 420, 80); await t.tape(195, 420); t.ok((await t.ou())[2] === 1 && !await lue(page, uuid(10)), 'dézoomer non plus');
+  await t.doigts([[170, 560], [220, 560]], [[90, 560], [300, 560]]); t.ok((await t.ou())[2] > 2 && !await lue(page, uuid(10)), 'ni en écartant deux doigts');
+  await t.glisse(195, 300, 195, 700); t.ok(!await lue(page, uuid(10)), 'ni en remontant agrandi');
+  for(let k = 0; k < 3; k++) await t.glisse(195, 700, 195, 200); t.ok(await lue(page, uuid(10)), 'mais la parcourir agrandie jusqu\'en bas, oui');
+  /* L'élan qui continue après le curseur, ou VoiceOver : aucun doigt dans la scène. */
+  await curseur(page, 2); await pause(700); await page.evaluate(()=> document.getElementById('lctscene').scrollBy(0, 1100)); await pause(200);
+  t.egal((await t.ou())[1], 3, 'un défilement sans doigt posé est suivi lui aussi');
+  await curseur(page, 2); await page.evaluate(()=> document.getElementById('lctscene').scrollBy(0, 300)); await pause(200);
+  t.egal((await t.ou())[1], 1, 'mais pas l\'élan qui restait au moment où le curseur se pose');
+  await curseur(page, 1); await pause(100); const h = await place(page, 0);
+  await page.setViewportSize({ width:844, height:390 }); await pause(200); await page.setViewportSize({ width:390, height:844 }); await pause(200);
+  t.egal(await place(page, 0), h, 'couché puis redressé, le début du chapitre retrouve sa place exacte');
+  /* Le rebond d'iOS en haut : le navigateur d'ici n'en a pas, on donne ses positions. */
+  await page.evaluate(id=> lcOuvrir(id), uuid(50)); await t.lit(0);
+  await page.evaluate(()=>{ const s = document.getElementById('lctscene'); let y = 0; Object.defineProperty(s, 'scrollTop', { configurable:true, get:()=> y, set:v=>{ y = v; } });
+    lc.main = true; [-20, -60, -30, 0].forEach(v=>{ y = v; lcDefiler(); }); delete s.scrollTop; });
+  t.ok(!await lue(page, uuid(50)), 'le rebond en haut d\'un chapitre très court ne le note pas « lu »');
+  await page.evaluate(id=> lcOuvrir(id), uuid(30)); await t.lit(0); await pause(500);
+  await page.evaluate(()=>{ document.getElementById('lctscene').scrollTop = 240; }); await pause(300); await t.tape(195, 420, 80); await t.tape(195, 420);
+  t.ok((await t.ou())[2] > 2 && (await t.ou())[1] === 0, 'agrandi près de la fin, on reste sur la planche');
+  await t.tape(195, 420, 80); await t.tape(195, 420); t.egal((await t.ou())[2], 1, 'et le zoom se referme');
+  t.fin();
+}
+
 (async ()=>{
   if(CAPTURES) fs.mkdirSync(CAPTURES, { recursive:true });
-  const nav = await chromium.launch(), port = 41000 + process.pid % 800 * 10, l = [autre, trouver, gestes, fins, reprise, limites, sortie, releves, relevesServeur];
+  const nav = await chromium.launch(), port = 41000 + process.pid % 800 * 10, l = [autre, trouver, gestes, fins, reprise, limites, sortie, releves, relevesServeur, defilement, defilLu, defilCoupe, defilReleves]
+    .filter(f=> !process.env.SEUL || process.env.SEUL.split(',').includes(f.name));
   /* Une plage à part : les ports de spec13-chapitres.js, lancé en même temps, se
      chevauchaient avec ceux-ci. */
   await dessiner(nav);

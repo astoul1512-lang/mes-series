@@ -3379,6 +3379,12 @@ body.rphnette .rphrase{background:#15171e}
   @supports (height:100dvh){ .lctecran{height:100dvh} }
   .lctscene{position:absolute;inset:0;overflow:hidden;touch-action:none}
   .lctbande{position:absolute;inset:0}
+  /* Défilement (lot C2a) : un vrai défilement, vertical seulement. `overflow-anchor` : c'est
+     nous qui replaçons la lecture, le navigateur corrigerait par-dessus. */
+  .lctscene.lctdefil{overflow:hidden auto;overflow-anchor:none;overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:none}
+  .lctscene.lctdefil::-webkit-scrollbar{display:none}
+  .lctscene.lctloupe{touch-action:none}
+  .lctdefil .lctbande{position:relative;inset:auto}
   .lctdoux{transition:transform .22s cubic-bezier(.22,.7,.3,1)}
   .lctpage{position:absolute;top:0;left:0;width:100%;height:100%;display:grid;grid-template:100%/100%;place-items:center;overflow:hidden}
   /* Le doigt touche toujours la scène, jamais une planche : une planche remplacée
@@ -3413,7 +3419,12 @@ body.rphnette .rphrase{background:#15171e}
   .lctrang{display:flex;align-items:center;gap:4px}
   .lctrang input{flex:1;min-width:0;height:44px;margin:0;accent-color:#5b9bff}
   .lctpied{display:flex;justify-content:space-between;padding:0 8px;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
-  .lctpied b{font-size:14px;color:var(--text)}
+  .lctpied{align-items:center;gap:12px}
+  .lctpied b{display:block;font-size:14px;color:var(--text)}
+  .lctpied i{font-style:normal;font-size:12.5px}
+  .lctmodes{display:flex;flex:none;padding:3px;border-radius:11px;background:#1a1c25}
+  .lctmodes button{min-height:38px;padding:0 14px;border-radius:9px;color:#c3c9d6;font-size:13.5px;font-weight:650}
+  .lctmodes button[aria-pressed="true"]{background:#3360ee;color:#fff}
   .lctnu .lcthaut,.lctnu .lctbas{opacity:0;visibility:hidden}
   .lctailleurs{position:absolute;left:16px;right:16px;bottom:calc(120px + var(--safe-b));display:flex;align-items:center;
     padding:4px 4px 4px 16px;border-radius:14px;background:#1d2233;border:1px solid rgba(91,155,255,.45)}
