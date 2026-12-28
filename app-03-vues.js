@@ -28,11 +28,11 @@
    Étage 0 — HORS PARCOURS :
        bienvenue · motdepasse · avatar
    Étage 1 :
-       preview · show · movie · settings · abos · moi · rangee · centre
+       preview · show · movie · settings · abos · moi · rangee · centre · mangas
    Étage 2 :
        acteur · account · biblio · notifs · gouts · plates · banc · chapitres
    Étage 3 :
-       clochettes · decoupe
+       clochettes · decoupe · lecteur
 
    `VUES_SANS_COMPTE` (déclaré plus bas) est une liste À PART, qui ne suit pas
    les étages : bienvenue, account, motdepasse, avatar. C'est la seule porte
@@ -116,9 +116,15 @@
             clochettes    → from | notifs
             gouts, plates → from | settings
             banc          → from | settings   (écran caché, SPEC-09 lot 0)
-            chapitres     → from | settings   (réservé aux comptes inscrits, SPEC-13)
-            decoupe       → from | chapitres  (même accès ; toutes ses surcouches
+            mangas        → from | profile    (réservé aux comptes inscrits, SPEC-13)
+            chapitres     → from | mangas     (même accès)
+            decoupe       → from | mangas     (même accès ; toutes ses surcouches
                             passent par la feuille modale)
+            lecteur       → from | mangas     (même accès. Changer de chapitre DANS
+                            le lecteur REMPLACE l'entrée : le retour ramène là d'où
+                            on l'a ouvert. Le balayage part des 28 premiers points ;
+                            ailleurs, il tourne les pages, et planche agrandie il ne
+                            fait que la déplacer)
         Tout le reste rend `null` : la flèche ne s'affiche pas, et `goBack()`
         ne fait rien. `from` N'EST PAS sérialisé dans l'adresse — ce n'est pas
         l'identité d'un écran, et deux adresses ne doivent pas désigner le même.
@@ -321,8 +327,10 @@ function corpsDeVueBrut(){
      que par les Réglages, section « Développeur », elle-même déverrouillée par
      sept appuis sur le pied de page. */
   if(view==='banc')     return viewBancIA();
-  /* SPEC-13 — les chapitres (app-18) et leur découpe (app-17) : même porte, et
+  /* SPEC-13 — les mangas (app-19), leur découpe (app-17) et le lecteur (app-20) :
      pour les seuls comptes inscrits. Les autres y trouveraient les Réglages. */
+  if(view==='mangas')   return viewMangas();
+  if(view==='lecteur')  return viewLecteur();
   if(view==='chapitres') return viewChapitres();
   if(view==='decoupe')  return viewDecoupe();
   /* Lot C — les quatre écrans du parcours d'inscription. Ils vivent dans
@@ -412,6 +420,12 @@ function render(){
   try{
   const app = document.getElementById('app');
   if(porteFermee()){ view = 'account'; params = {}; navDir = 'none'; }
+  /* SPEC-13 lot C1 — le lecteur se referme dès qu'un autre écran se dessine, et ne
+     se redessine jamais sur place : une synchronisation finie ferait clignoter la
+     planche et perdrait le zoom. */
+  if(typeof lcFermer === 'function'){
+    if(view !== 'lecteur') lcFermer(); else if(lcEnPlace()) return;
+  }
   /* F1 — le classement de « À rattraper » ne vaut que pour le temps où l'on
      reste sur l'écran. Dès qu'on en dessine un autre, il est oublié et sera
      recalculé au retour. C'est ici et pas dans `go()` : la plupart des
@@ -478,7 +492,7 @@ function render(){
   /* Porte d'entrée, mot de passe et choix de l'avatar occupent tout l'écran :
      la barre du bas n'a rien à y faire, il n'y a qu'une chose à faire. */
   document.body.classList.toggle('accueil',
-    view === 'bienvenue' || view === 'motdepasse' || view === 'avatar' || view === 'decoupe' || (view === 'account' && !signedIn())
+    view === 'bienvenue' || view === 'motdepasse' || view === 'avatar' || view === 'decoupe' || view === 'lecteur' || (view === 'account' && !signedIn())
     /* D3 — `from === 'compte'` n'existe plus : ces deux écrans ne font plus
        partie de l'inscription. La condition est retirée plutôt que laissée à
        tourner à vide. */
@@ -595,7 +609,7 @@ function renderNav(){
   const TAB_DIRECT = { discover:'discover', search:'search', follow:'follow', profile:'profile',
     rangee:'discover',
     account:'profile', abos:'profile', biblio:'profile', moi:'profile',
-    notifs:'profile', clochettes:'profile', chapitres:'profile', decoupe:'profile',
+    notifs:'profile', clochettes:'profile', chapitres:'profile', decoupe:'profile', mangas:'profile', lecteur:'profile',
     /* C6 — REVUE DU 07/08 : Réglages, Mes goûts et Mes plateformes vivent sous
        Mon profil. Absents de la table, un aperçu ouvert depuis Mes goûts
        tombait dans le repli aveugle et allumait Découvrir (reproduit). */
@@ -1892,6 +1906,9 @@ function viewProfile(){
      famille n'est jouable — l'écran est alors exactement celui d'avant.
      Le bloc Duel de Mes goûts, lui, reste où il est (§0.6). */
   if(typeof carteDuelProfil === 'function') html += carteDuelProfil();
+  /* SPEC-13 lot C1 — dessiné tout de suite, d'après ce que l'appareil sait déjà :
+     rien n'apparaît après coup. Vide pour les autres comptes. */
+  if(typeof ligneMangas === 'function') html += ligneMangas();
   html += ligneCerclePf12();
 
   html += pucesPf12();

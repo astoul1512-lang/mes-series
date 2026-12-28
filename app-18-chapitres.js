@@ -39,28 +39,51 @@ let scansDemande = '';
 function scansOuverts(){
   try{ return signedIn() && !!db.auth.uid && localStorage.getItem(SC_PERMIS) === db.auth.uid; }catch(e){ return false; }
 }
-/* La question n'est posée que si les outils de développement sont affichés :
-   sur les autres appareils, pas même une requête. La ligne apparaît à la
-   PROCHAINE entrée dans les Réglages, jamais sous le doigt. */
+/* LOT C1 (28/12/2026) — la question est posée une fois par compte et par appareil,
+   puis tous les trente jours. « Non » se retient aussi : sans ça, chaque ouverture
+   de « Mon profil » coûterait une requête à tous les autres comptes. Le bouton
+   apparaît à la PROCHAINE entrée sur l'écran, jamais sous le doigt. */
+const SC_VU = 'ms.scans.vu', SC_ETAT = 'ms.scans.etat', SC_REVOIR = 30 * 86400000;
+let scansEssai = 0;
+function scansNoterVu(uid){ try{ localStorage.setItem(SC_VU, JSON.stringify([uid, Date.now()])); }catch(e){} }
 async function scansVerifier(){
-  if(!signedIn() || !bancDevOuvert() || scansDemande === db.auth.uid) return;
-  const uid = scansDemande = db.auth.uid;
+  if(!signedIn() || !db.auth.uid || scansDemande === db.auth.uid || navigator.onLine === false) return;
+  const uid = db.auth.uid;
+  let vu = null; try{ vu = JSON.parse(localStorage.getItem(SC_VU)); }catch(e){}
+  if(vu && vu[0] === uid && Math.abs(Date.now() - vu[1]) < SC_REVOIR) return;
+  /* Une panne de réseau se retente, mais pas à chaque redessin de l'écran. */
+  if(Date.now() - scansEssai < 60000) return;
+  scansDemande = uid; scansEssai = Date.now();
   try{
     const r = await sbFetch('/rest/v1/rpc/scans_autorise', { method:'POST', body:'{}' });
     if(!signedIn() || db.auth.uid !== uid) return;
-    if(r === true) localStorage.setItem(SC_PERMIS, uid);
-    else{
-      localStorage.removeItem(SC_PERMIS);
-      if(view === 'chapitres' || view === 'decoupe') go('settings');
-    }
-  }catch(e){ if(scansDemande === uid) scansDemande = ''; }
+    if(r === true){ localStorage.setItem(SC_PERMIS, uid); scansNoterVu(uid); }
+    else scansFermer();
+  }catch(e){ if(!e.status && scansDemande === uid) scansDemande = ''; }
 }
-/* Au changement de compte et à la suppression : rien de l'ancien ne reste. */
+/* LE SERVEUR A DIT NON : tout part dans la seconde, bouton et planches. Un non
+   EXPLICITE seulement. Une coupure, un délai, une session expirée ou une panne
+   ne sont pas un refus : effacer 300 Mo sur un tunnel serait absurde. */
+function scansRefuse(e){
+  const c = e && e.status === 403 && e.corps;
+  return !!c && (c.erreur || c.message) === 'compte non autorisé';
+}
+function scansFermer(){
+  const ouvert = scansOuverts(), uid = db.auth && db.auth.uid;
+  if(ouvert) scansOublierTout();
+  if(uid){ scansNoterVu(uid); scansDemande = uid; }
+  if(!ouvert) return;
+  if(['mangas', 'chapitres', 'decoupe', 'lecteur'].indexOf(view) >= 0) go('profile', {}, 'back', { remplacer:true });
+  else render();
+}
+/* Au changement de compte, à la déconnexion, à la suppression : rien ne reste. */
 function scansOublierTout(){
   scanJeton++; scLiberer();
-  scan = { phase:'choix' }; envoiScan = null; mesChapitres = { phase:'vide' }; scansDemande = '';
-  try{ localStorage.removeItem(SC_PERMIS); localStorage.removeItem(SC_SERIES); }catch(e){}
+  scan = { phase:'choix' }; envoiScan = null; mesChapitres = { phase:'vide' }; scansDemande = ''; scansEssai = 0;
+  try{ [SC_PERMIS, SC_SERIES, SC_VU, SC_ETAT].forEach(k=> localStorage.removeItem(k)); }catch(e){}
   if(typeof caches !== 'undefined') caches.delete(SC_CACHE).catch(()=>{});
+  if(typeof mgOublier === 'function') mgOublier();
+  if(typeof lcOublier === 'function') lcOublier();
 }
 
 /* ============================ 2. Le serveur ============================ */
@@ -73,10 +96,10 @@ function scMo(o){
 function scPhraseRefus(d, statut){
   switch(d.refus){
     case 'doublon': return d.etat === 'pret' ? 'Ce chapitre est déjà enregistré.'
-      : 'Un envoi de ce chapitre est déjà commencé, avec une autre découpe. Supprime-le dans « Mes chapitres » pour recommencer.';
+      : 'Un envoi de ce chapitre est déjà commencé, avec une autre découpe. Supprime-le dans « Mes mangas » pour recommencer.';
     case 'plein': return 'Il n\'y a plus assez de place : ce chapitre pèse ' + scMo(d.demande) + ', il reste ' +
-      scMo(Math.max(0, d.plafond - d.pris)) + '. Supprime un chapitre dans « Mes chapitres ».';
-    case 'bloque': return 'Les ajouts sont bloqués par le contrôle quotidien. « Mes chapitres » dit pourquoi et comment débloquer.';
+      scMo(Math.max(0, d.plafond - d.pris)) + '. Supprime un chapitre dans « Mes mangas ».';
+    case 'bloque': return 'Les ajouts sont bloqués par le contrôle quotidien. « Mes mangas » dit pourquoi et comment débloquer.';
     case 'patience': return 'La vérification vient d\'être faite. Réessaie dans une minute.';
     case 'jour': return 'La limite de lecture du jour est atteinte. Elle repart à zéro cette nuit, vers 1 h ou 2 h.';
     case 'change': return 'Il y a maintenant ' + scPluriel(d.fichiers || 0, 'fichier', 'fichiers') + ' en trop. Rien n\'a été effacé.';
@@ -93,6 +116,7 @@ function scPhraseRefus(d, statut){
 async function scServeur(q){
   try{ return await sbFetch('/functions/v1/scans', { method:'POST', body:JSON.stringify(q) }); }
   catch(e){
+    if(scansRefuse(e)) scansFermer();
     if(e.status){
       const d = e.corps && typeof e.corps === 'object' ? e.corps : {}, f = scErreur('serveur', scPhraseRefus(d, e.status));
       f.refus = d.refus; f.corps = d; throw f;
@@ -320,12 +344,12 @@ async function scPoser(x, blob){
 /* Reprendre un chapitre laissé en route. */
 function scReprendre(id){
   if(scEnvoiActif()) return toast('Un envoi est déjà en cours');
-  const c = (mesChapitres.etat ? mesChapitres.etat.chapitres : []).find(x=> x.id === id);
+  const c = scChapitre(id);
   if(!c) return;
   closeSheet();
   scRendreDecoupe();
   const e = envoiScan = { id:id, type:c.type, fiche:c.fiche, titre:scNomFiche(c.type, c.fiche), numero:c.numero, total:c.nb, fait:0, etape:'verifier', blobs:{} };
-  if(view === 'chapitres'){ peindreChapitres(); window.scrollTo(0, 0); }
+  if(view === 'mangas' || view === 'chapitres'){ peindreChapitres(); window.scrollTo(0, 0); }
   return scContinuer(e);
 }
 function scContinuer(e){
@@ -411,16 +435,16 @@ function carteEnvoi(){
   else if(e.etape === 'pdf') h += '<p class="small muted">Cet appareil n\'a plus les images déjà préparées. Rechoisis le même PDF : seules les planches manquantes repartiront.</p>'+
     '<div class="chpduo"><button class="btn ghost" onclick="scRangerEnvoi()">Plus tard</button><button class="btn" onclick="scChoisirMemePdf()">Choisir le PDF</button></div>';
   else if(e.etape === 'fini') h += '<div class="chpduo"><button class="btn ghost" onclick="scRangerEnvoi()">'+(view === 'decoupe' ? 'Ajouter un autre' : 'Fermer')+'</button>'+
-    (view === 'decoupe' ? '<button class="btn" onclick="goBack()">Mes chapitres</button>' : '')+'</div>';
+    (view === 'decoupe' ? '<button class="btn" onclick="mgVersChapitres(\''+escJs(e.type)+'\','+(+e.fiche)+')">Mes chapitres</button>' : '')+'</div>';
   else h += '<p class="small muted">Garde l\'app ouverte et l\'écran allumé. Si l\'envoi est coupé, tu pourras le reprendre.</p>';
   return h + '</div>';
 }
 function cadreEnvoi(){ return '<div id="chpenvoi">'+carteEnvoi()+'</div>'; }
 function peindreEnvoi(){
   const el = document.getElementById('chpenvoi');
-  if(!el || (view !== 'decoupe' && view !== 'chapitres')) return;
+  if(!el || ['decoupe', 'mangas', 'chapitres'].indexOf(view) < 0) return;
   /* La liste aussi change quand l'envoi s'arrête : « en cours » devient « coupé ». */
-  if(view === 'chapitres' && !scEnvoiActif()) return peindreChapitres();
+  if(view !== 'decoupe' && !scEnvoiActif()) return peindreChapitres();
   el.innerHTML = carteEnvoi();
 }
 
@@ -444,9 +468,16 @@ function scPropositions(titre, cherche){
   }));
   return l.sort((a, b)=> b.note - a.note || (a.type < b.type) - (a.type > b.type) || a.nom.localeCompare(b.nom, 'fr')).slice(0, 6);
 }
-let choixSerie = null;
+let choixSerie = null, ajoutPour = null;
 function scChoisirSerie(){
-  const l = scPropositions(scan.titre), sur = l[0] && l[0].note >= 3 ? l[0] : null;
+  const l = scPropositions(scan.titre);
+  /* Ajouté depuis une fiche : c'est elle, sauf si le nom du fichier dit autre chose
+     sans ambiguïté — un PDF de One Piece ouvert depuis Ao Ashi reste One Piece. */
+  let sur = l[0] && l[0].note >= 3 ? l[0] : null;
+  if(!sur && ajoutPour && scFiche(ajoutPour.type, ajoutPour.id)){
+    sur = Object.assign({ nom:scNomFiche(ajoutPour.type, ajoutPour.id) }, ajoutPour);
+    l.splice(0, l.length, sur, ...l.filter(x=> x.type !== sur.type || x.id !== sur.id).slice(0, 5));
+  }
   choixSerie = sur ? { type:sur.type, id:sur.id } : null;
   openSheet('<h3>De quelle série ?</h3><p class="small muted">Chapitre '+esc(scNum(scan.numero))+' · '+
       scPluriel(scan.etat.planches.length, 'planche', 'planches')+'</p>'+
@@ -489,70 +520,68 @@ function scEnregistrer(){
   return scEnvoyer(e);
 }
 
-/* ======================= 6. L'écran « Mes chapitres » ======================= */
+/* ======================= 6. La liste, et ce qu'on y fait =======================
+   Les écrans sont dans app-19 (« Mes mangas », « Chapitres »). */
 
 let mesChapitres = { phase:'vide' };
-const chapitresOuverts = {};
 
-function viewChapitres(){
-  if(!scansOuverts()) return viewSettings();
-  chargerChapitres();
-  return header('Mes chapitres', { back:"goBack()" })+
-    champMemePdf()+
-    '<div class="wrap" id="chpcorps">'+corpsChapitres()+'</div>';
+/* LA DERNIÈRE LISTE CONNUE EST GARDÉE SUR L'APPAREIL (lot C1) : le bouton de Mon
+   profil et le bloc d'une fiche se dessinent sans attendre le réseau, et « Mes
+   mangas » s'ouvre en avion. En tableaux et non en objets : mille chapitres
+   tiennent dans 150 Ko, à côté de la bibliothèque. */
+function scEtatConnu(){
+  if(!mesChapitres.etat && scansOuverts()) try{
+    const x = JSON.parse(localStorage.getItem(SC_ETAT));
+    if(x && x.uid === db.auth.uid) mesChapitres.etat = Object.assign({}, x.s, { chapitres:x.c.map(a=> ({ id:a[0], type:a[1], fiche:a[2], numero:a[3], nb:a[4],
+      octets:a[5], etat:a[6], maj:a[7], lecture:a[8] && { planche:a[8][0], cle:a[8][1], maj:a[8][2], lu:!!a[8][3], lu_maj:a[8][4] } })) });
+  }catch(e){}
+  return mesChapitres.etat || null;
 }
-/* Relu à chaque entrée, mais repeint seulement si quelque chose a changé. */
-async function chargerChapitres(force){
+function scGarderEtat(){
+  const s = mesChapitres.etat;
+  if(!s || !scansOuverts()) return;
+  try{ localStorage.setItem(SC_ETAT, JSON.stringify({ uid:db.auth.uid, s:Object.assign({}, s, { chapitres:undefined }),
+    c:s.chapitres.map(c=> [c.id, c.type, c.fiche, c.numero, c.nb, c.octets, c.etat, c.maj || 0,
+      c.lecture ? [c.lecture.planche, c.lecture.cle, c.lecture.maj, c.lecture.lu ? 1 : 0, c.lecture.lu_maj] : 0]) })); }catch(e){}
+}
+function scChapitre(id){ const s = scEtatConnu(); return s ? s.chapitres.find(c=> c.id === id) : undefined; }
+/* Ce que la base a retenu après un envoi de lectures (app-19). */
+function scPlusRecente(a, b){
+  if(!a || !b) return a || b || null;
+  const p = b.maj > a.maj ? b : a, l = b.lu_maj > a.lu_maj ? b : a;
+  return { planche:p.planche, cle:p.cle, maj:p.maj, lu:l.lu, lu_maj:l.lu_maj };
+}
+function scLecturesRecues(lignes){
+  lignes.forEach(x=>{ const c = scChapitre(x.id); if(c) c.lecture = scPlusRecente({ planche:x.planche, cle:x.cle, maj:x.maj, lu:x.lu, lu_maj:x.lu_maj }, c.lecture); });
+  scGarderEtat();
+}
+
+/* Relu à chaque entrée, mais repeint seulement si quelque chose a changé. Rend une
+   promesse : « Reprendre » attend cette réponse, une seconde au plus. */
+function chargerChapitres(force){
   const m = mesChapitres;
-  if(!scansOuverts() || (!force && m.quand && Date.now() - m.quand < 5000)) return;
+  if(!scansOuverts() || (!force && m.quand && Date.now() - m.quand < 5000)) return Promise.resolve();
   /* Demandé pendant une lecture : elle a pu partir AVANT le changement. */
-  if(m.encours){ if(force) m.encore = true; return; }
-  m.encours = true; m.encore = false;
-  let etat = m.etat, err = '';
+  if(m.encours){ if(force) m.encore = true; return m.encours; }
+  return m.encours = scRelireListe(m);
+}
+async function scRelireListe(m){
+  let etat = scEtatConnu(), err = '';
+  m.encore = false;
   try{ etat = await scServeur({ action:'etat' }); }catch(e){ err = e.message; }
   if(m !== mesChapitres) return;
+  /* Partie avant un envoi de lecture, la liste peut revenir après lui : elle ne doit
+     pas ramener une planche plus ancienne que celle déjà retenue. */
+  if(m.etat && etat !== m.etat) etat.chapitres.forEach(c=>{ const x = scChapitre(c.id); c.lecture = scPlusRecente(c.lecture, x && x.lecture); });
   const change = JSON.stringify([m.etat, m.err]) !== JSON.stringify([etat, err]) || m.phase !== 'pret';
-  Object.assign(m, { encours:false, quand:Date.now(), etat:etat, err:err, phase:'pret' });
+  Object.assign(m, { encours:null, quand:Date.now(), etat:etat, err:err, phase:'pret' });
   if(change) peindreChapitres();
-  if(!err) scMenageLocal(etat.chapitres);
-  if(m.encore) chargerChapitres(true);
+  if(!err){
+    scansNoterVu(db.auth.uid); scGarderEtat(); scMenageLocal(etat.chapitres);
+    lcMenage(etat.chapitres); lcAilleurs(); mgEnvoyer();
+  }
+  if(m.encore) return chargerChapitres(true);
 }
-function peindreChapitres(){
-  const c = document.getElementById('chpcorps');
-  if(view === 'chapitres' && c) c.innerHTML = corpsChapitres();
-}
-function corpsChapitres(){
-  const m = mesChapitres, s = m.etat;
-  let h = cadreEnvoi();
-  if(m.err) h += '<div class="banner" role="alert">'+esc(m.err)+' <button class="scnlien" onclick="chargerChapitres(true)">Réessayer</button></div>';
-  if(!s) return h + (m.err ? '' : '<p class="small muted" role="status">Chargement…</p>');
-  if(s.ecart > 0) h += '<div class="scnmot chpbloc" role="alert"><b>Les ajouts sont bloqués</b><span>Backblaze contient '+scMo(s.ecart)+' de plus que ce que l\'app a enregistré'+
-      (s.fichiers ? ' : '+scPluriel(s.fichiers, 'fichier inconnu', 'fichiers inconnus') : '')+'. Tant que l\'écart dure, le plafond gratuit n\'est plus garanti. Tes chapitres restent lisibles.</span>'+
-      '<div class="chpduo"><button class="btn ghost" onclick="scReverifier()">Revérifier</button>'+
-      (s.fichiers ? '<button class="btn" onclick="scPurger('+(+s.fichiers)+')">Supprimer les fichiers en trop</button>' : '')+'</div></div>';
-  h += '<button class="btn block" onclick="scAjouter()"'+(s.ecart > 0 ? ' disabled' : '')+'>Ajouter un chapitre</button>';
-  const pc = Math.min(100, 100 * s.pris / s.plafond);
-  h += '<div class="chpplace"><div><b>'+scMo(s.pris)+'</b><span>sur '+scMo(s.plafond)+'</span></div><div class="chpbarre'+(pc > 90 ? ' chpplein' : '')+'"><i style="width:'+pc.toFixed(1)+'%"></i></div>'+
-    '<p class="small muted">Aujourd\'hui : '+scPluriel(s.jour ? s.jour.planches : 0, 'planche lue', 'planches lues')+' sur '+Number(s.maxPlanches).toLocaleString('fr-FR')+'</p></div>';
-  if(!s.chapitres.length) return h + '<p class="small muted center">Aucun chapitre pour l\'instant.</p>';
-  const groupes = {};
-  s.chapitres.forEach(c=> (groupes[c.type+':'+c.fiche] = groupes[c.type+':'+c.fiche] || []).push(c));
-  const cles = Object.keys(groupes);
-  cles.sort((a, b)=> scNomFiche(groupes[a][0].type, groupes[a][0].fiche).localeCompare(scNomFiche(groupes[b][0].type, groupes[b][0].fiche), 'fr'));
-  return h + cles.map(k=>{
-    const l = groupes[k], ouvert = chapitresOuverts[k] === undefined ? cles.length === 1 : chapitresOuverts[k];
-    return '<button class="chptete" aria-expanded="'+ouvert+'" onclick="scDeplier(\''+escJs(k)+'\','+!ouvert+')"><b>'+esc(scNomFiche(l[0].type, l[0].fiche))+'</b>'+
-      '<span>'+scPluriel(l.length, 'chapitre', 'chapitres')+' · '+scMo(l.reduce((t, c)=> t + c.octets, 0))+'</span></button>'+
-      (ouvert ? l.map(ligneChapitre).join('') : '');
-  }).join('');
-}
-function ligneChapitre(c){
-  const ici = envoiScan && envoiScan.id === c.id && scEnvoiActif();
-  const sous = c.etat === 'suppression' ? 'Suppression en attente' : ici ? 'Envoi en cours' : c.etat === 'envoi' ? 'Envoi coupé, à reprendre' : scPluriel(c.nb, 'planche', 'planches')+' · '+scMo(c.octets);
-  return '<button class="chpligne'+(c.etat === 'envoi' ? ' chpcoupe' : '')+'"'+(c.etat === 'suppression' || ici ? ' disabled' : ' onclick="scMenuChapitre(\''+escJs(c.id)+'\')"')+'>'+
-    '<b>Chapitre '+esc(scNum(c.numero))+'</b><span>'+sous+'</span></button>';
-}
-function scDeplier(k, o){ chapitresOuverts[k] = o; peindreChapitres(); }
 /* Un travail à l'écran va être remplacé : on le dit avant. Après la question, on
    attend que son recul d'historique soit passé, sinon il annulerait `go()`. */
 async function scLaisser(){
@@ -560,31 +589,35 @@ async function scLaisser(){
   if(!perdu) return true;
   if(!await confirmerDansFeuille(scan.stocke ? 'Des corrections ne sont pas enregistrées' : 'Une découpe n\'est pas enregistrée',
     '« ' + scan.titre + ' » sera à refaire si tu continues.', 'Continuer', 'Annuler')) return false;
-  await new Promise(oui=>{ addEventListener('popstate', oui, { once:true }); setTimeout(oui, 450); });
+  await scReculPasse();
   return true;
 }
-async function scAjouter(){
+function scReculPasse(){ return new Promise(oui=>{ addEventListener('popstate', oui, { once:true }); setTimeout(oui, 450); }); }
+/* Une feuille ouverte a posé une entrée d'historique. Avant de REMPLACER l'écran, il
+   faut la retirer : sinon c'est elle qu'on remplace, et l'écran d'avant reste dessous. */
+async function scFermerFeuille(){
+  if(!document.getElementById('sheet').classList.contains('show')) return;
+  closeSheet(); await scReculPasse();
+}
+async function scAjouter(type, fiche){
   if(scan.stocke){
     if(!await scLaisser()) return;
     scanJeton++; scan = { phase:'choix' };
   }
   if(scan.phase === 'envoi' && !envoiScan) scan = { phase:'choix' };
-  go('decoupe', { from:'chapitres' });
-}
-function scMenuChapitre(id){
-  const c = mesChapitres.etat.chapitres.find(x=> x.id === id);
-  if(!c) return;
-  openSheet('<h3>'+esc(scNomFiche(c.type, c.fiche))+' · chapitre '+esc(scNum(c.numero))+'</h3>'+
-    (c.etat === 'envoi' ? '<button class="opt" onclick="scReprendre(\''+escJs(id)+'\')">Reprendre l\'envoi</button>'
-      : '<button class="opt" onclick="scVoirStocke(\''+escJs(id)+'\')">Voir et corriger les planches</button>')+
-    '<button class="opt danger" onclick="scSupprimerChapitre(\''+escJs(id)+'\')">Supprimer ce chapitre</button>');
+  ajoutPour = fiche ? { type:type, id:+fiche } : null;
+  /* Depuis la fin d'un chapitre, le lecteur cède sa place : y revenir rouvrirait la
+     première planche d'un chapitre fini. */
+  if(view === 'lecteur') await scFermerFeuille();
+  if(view === 'lecteur') return go('decoupe', { from:params.from }, 'enter', { remplacer:true });
+  go('decoupe', { from:view }, 'enter');
 }
 async function scSupprimerChapitre(id){
-  const c = mesChapitres.etat.chapitres.find(x=> x.id === id);
+  const c = scChapitre(id);
   if(!c || !await confirmerDansFeuille('Supprimer le chapitre ' + scNum(c.numero) + ' ?', 'Ses planches seront effacées de Backblaze. C\'est définitif.', 'Supprimer', 'Garder')) return;
   try{
     const r = await scServeur({ action:'supprimer', id:id });
-    await scOublier(id);
+    await scOublier(id); lcJeterChapitre(id);
     if(envoiScan && envoiScan.id === id){ scRendreDecoupe(); envoiScan = null; }
     toast(r.reste ? 'Backblaze ne répond pas : l\'effacement finira cette nuit'
       : r.attente ? 'Chapitre supprimé. Sa place revient dans 20 minutes' : 'Chapitre supprimé');
@@ -613,7 +646,7 @@ async function scVoirStocke(id){
      qui s'est refermée toute seule, on attend que ce recul soit passé. */
   if(!scEnvoiActif()) scRendreDecoupe();
   if(!await scLaisser()) return;
-  const c = mesChapitres.etat.chapitres.find(x=> x.id === id), j = ++scanJeton;
+  const c = scChapitre(id), j = ++scanJeton;
   scLiberer();
   scan = { phase:'lecture', stocke:id, nom:scNomFiche(c.type, c.fiche) + ' · chapitre ' + scNum(c.numero), avance:'Ouverture du chapitre…' };
   go('decoupe', { from:'chapitres' });

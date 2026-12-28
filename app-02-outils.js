@@ -778,6 +778,9 @@ const ROUTES = {
   /* SPEC-13 lot B — réservé aux comptes inscrits : une adresse qui y mène dirait
      aux autres que l'écran existe. */
   chapitres:  { seg:'chapitres',     partageable:false },
+  /* SPEC-13 lot C1 — même raison. */
+  mangas:     { seg:'mangas',        partageable:false },
+  lecteur:    { seg:'lecteur',       partageable:false },
   biblio:     { seg:'bibliotheque',  partageable:false },
   account:    { seg:'compte',        partageable:false },
   avatar:     { seg:'avatar',        partageable:false },
@@ -930,7 +933,7 @@ let ui = { profTab:'series', editServer:false, searchQ:'', searchRes:null, searc
               versé dans `disc` à sa fermeture, remis à null ensuite. */
            discBrouillon:null };
 
-const DEPTH = { bienvenue:0, motdepasse:0, avatar:0, discover:0, search:0, sorties:0, follow:0, profile:0, preview:1, show:1, movie:1, settings:1, abos:1, moi:1, rangee:1, acteur:2, account:2, biblio:2, notifs:2, gouts:2, plates:2, clochettes:3, centre:1, banc:2, chapitres:2, decoupe:3 };
+const DEPTH = { bienvenue:0, motdepasse:0, avatar:0, discover:0, search:0, sorties:0, follow:0, profile:0, preview:1, show:1, movie:1, settings:1, abos:1, moi:1, rangee:1, acteur:2, account:2, biblio:2, notifs:2, gouts:2, plates:2, clochettes:3, centre:1, banc:2, mangas:1, chapitres:2, decoupe:3, lecteur:3 };
 let navDir = 'none';
 /* Position de défilement mémorisée pour les écrans qui sont des listes.
    Quitter une liste puis y revenir doit rendre la page là où on l'avait laissée ;
@@ -941,7 +944,9 @@ let navDir = 'none';
 const LISTES = { discover:1, search:1, follow:1, profile:1, abos:1, biblio:1, acteur:1, rangee:1,
                  /* SPEC-10 — le fil est une liste : ouvrir une fiche depuis une
                     entrée puis revenir doit rendre le fil là où on l'avait laissé. */
-                 centre:1 };
+                 centre:1,
+                 /* SPEC-13 lot C1 — revenir du lecteur rend la liste là où on l'a laissée. */
+                 mangas:1, chapitres:1 };
 /* C2 — REVUE DU 07/08 : les fiches aussi retiennent leur position, mais avec
    une règle plus fine que les listes : la position n'est rendue QU'AU RETOUR
    (flèche, balayage, bouton du téléphone). Une fiche OUVERTE — depuis une
@@ -967,6 +972,7 @@ function cleDefil(v, p){
   const q = p || params || {};
   if(v === 'biblio') return 'biblio:'+(q.id||'');
   if(v === 'acteur') return 'acteur:'+(q.id || ui.acteurId || '');
+  if(v === 'chapitres') return 'chapitres:'+q.type+':'+q.fiche;
   /* C7/C2 — REVUE DU 07/08 : les fiches aussi ont chacune leur position. La
      clé nue `show` était PARTAGÉE par toutes les séries : le casting défilé de
      la fiche B s'appliquait à la fiche A rouverte ensuite (reproduit par
@@ -1385,8 +1391,10 @@ function currentBack(){
   /* SPEC-09 lot 0 — le banc ne s'ouvre que depuis les Réglages ; le défaut ne
      sert donc qu'au cas où l'adresse est tapée à la main. */
   if(view==='banc') return params.from || 'settings';
-  if(view==='chapitres') return params.from || 'settings';
-  if(view==='decoupe') return params.from || 'chapitres';
+  if(view==='mangas') return params.from || 'profile';
+  if(view==='chapitres') return params.from || 'mangas';
+  if(view==='decoupe') return params.from || 'mangas';
+  if(view==='lecteur') return params.from || 'mangas';
   return null;
 }
 function goBack(){
@@ -1882,6 +1890,9 @@ const RAILS = '.rangee, .cast, .rattrap, .filmrow, .chips, .souschips, .seasonpi
 
   document.addEventListener('touchstart', e=>{
     const t = e.touches[0];
+    /* SPEC-13 lot C1 — un second doigt (pour agrandir une planche) annule le retour
+       commencé. Oublié en route, il laissait l'écran décalé. */
+    if(e.touches.length > 1){ if(actif && !surVideo) glisseRetour.terminer(false); x0=null; actif=false; return; }
     actif = false;
     surVideo = typeof lecteurOuvert === 'function' && lecteurOuvert();
     /* C4.2 — TOUS les rails horizontaux ont `padding-left: 16px`, donc leur
@@ -1909,6 +1920,8 @@ const RAILS = '.rangee, .cast, .rattrap, .filmrow, .chips, .souschips, .seasonpi
     if(view === 'search' && typeof etatRech === 'function' && etatRech().jeu && !surVideo){ x0=null; return; }
     if((view === 'profile' || view === 'biblio')
        && typeof pf12 !== 'undefined' && pf12.ouvert && !surVideo){ x0=null; return; }
+    /* SPEC-13 lot C1 — planche agrandie : le doigt la déplace, même parti du bord. */
+    if(view === 'lecteur' && typeof lcZoome === 'function' && lcZoome() && !surVideo){ x0=null; return; }
     if(t.clientX <= 28 && (surVideo || cibleRetour()) &&
        !document.getElementById('sheet').classList.contains('show')){
       x0=t.clientX; y0=t.clientY; t0=Date.now();

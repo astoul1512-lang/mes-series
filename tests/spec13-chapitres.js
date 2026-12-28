@@ -48,6 +48,10 @@ async function ouvrir(nav, m, jeton, uid){
     if(/rpc\/scans_autorise/.test(url)) return r.fulfill({ headers:cors, json:q.headers().authorization === 'Bearer oui' });
     /* TMDB en panne, et non vide : une réponse vide effacerait le nom des séries. */
     if(/functions\/v1\/tmdb/.test(url)) return r.fulfill({ status:503, headers:cors, json:{} });
+    if(/rpc\/scans_noter_lecture/.test(url)){
+      const x = await fetch(m.u + '/noter', { method:'POST', headers:{ Authorization:q.headers().authorization }, body:q.postData() });
+      return r.fulfill({ status:x.status, headers:cors, json:await x.json() });
+    }
     if(!/functions\/v1\/scans/.test(url)) return r.fulfill({ headers:cors, json:[] });
     page.scans++;
     const x = await fetch(m.u + '/scans', { method:'POST', headers:{ Authorization:q.headers().authorization }, body:q.postData() });
@@ -69,14 +73,16 @@ async function ouvrir(nav, m, jeton, uid){
     await page.waitForFunction(()=> typeof db !== 'undefined' && !document.body.classList.contains('booting'));
     await page.evaluate(installerFabrique);
     await page.evaluate(([jeton, uid])=>{
-      localStorage.setItem('ms.dev.v1', '1');
+      localStorage.setItem('ms.dev.v1', '1'); localStorage.setItem('ms.scans.tri', 'debut');
       db.auth = { token:jeton, uid:uid, email:'essai@example.invalid' }; db.proprio = uid;
       db.shows = { 77:{ id:77, name:'Ao Ashi', seasons:[] }, 78:{ id:78, name:'One Piece', seasons:[] }, 79:{ id:79, name:'<img src=x onerror=window.pirate=1>', seasons:[] } };
       go('settings');
     }, [jeton, uid]);
     await page.waitForTimeout(500);
   };
-  page.chapitres = async ()=>{ await page.evaluate(()=> go('chapitres', { from:'settings' })); await page.waitForSelector('.chpplace'); await page.waitForTimeout(450); };
+  page.chapitres = async ()=>{ await page.evaluate(()=> go('mangas', { from:'profile' })); await page.waitForSelector('.chpplace'); await page.waitForTimeout(450); };
+  page.serie = async (id)=>{ await page.evaluate(id=> go('chapitres', { type:'tv', fiche:id || 77, from:'mangas' }), id); await page.waitForSelector('.chpligne'); await page.waitForTimeout(450); };
+  page.menu = async sorte=>{ await page.locator((sorte || '') + ' .mgaplus').first().click(); await page.waitForTimeout(350); };
   page.pdf = async (champ, nom, fab)=>{
     const o = await page.evaluate('(async()=>Array.from(await (' + fab + ')()))()');
     await page.setInputFiles(champ, { name:nom, mimeType:'application/pdf', buffer:Buffer.from(o) });
@@ -88,6 +94,7 @@ async function ouvrir(nav, m, jeton, uid){
 }
 const bouton = (page, dans, texte)=> page.locator(dans + ' button', { hasText:texte }).first();
 async function decouper(page, nom, fab){
+  if(await page.evaluate(()=> view) !== 'mangas') await page.chapitres();
   await bouton(page, '#chpcorps', 'Ajouter un chapitre').click(); await page.waitForTimeout(450);
   await page.pdf('#scfic', nom, fab || CHAPITRE);
   await page.waitForSelector('.scnvig');
@@ -98,13 +105,13 @@ const attendre = (page, texte)=> page.waitForFunction(t=> new RegExp(t).test((do
 async function autre(nav, m){
   console.log('\n§1 — Un autre compte, outils de développement affichés');
   const page = await ouvrir(nav, m, 'non', '00000000-0000-4000-8000-000000000002');
-  await page.evaluate(()=>{ go('discover'); }); await page.waitForTimeout(400);
+  await page.evaluate(()=>{ go('profile'); }); await page.waitForTimeout(400);
   await page.evaluate(()=>{ go('settings'); }); await page.waitForTimeout(400);
   /* Pas `body` : il porte aussi les balises <script>, dont le nom du fichier. */
   const t = await page.evaluate(()=> document.getElementById('app').innerHTML);
   ok(/Banc d'essai IA/.test(t) && !/chapitre|manga|découpe/i.test(t), 'ni bouton, ni lien, ni message dans les Réglages');
   await page.screenshot(CAPTURES ? { path:path.join(CAPTURES, '9-autre-compte.png'), fullPage:true } : {});
-  for(const v of ['chapitres', 'decoupe']){
+  for(const v of ['mangas', 'chapitres', 'decoupe', 'lecteur']){
     await page.evaluate(v=> go(v), v); await page.waitForTimeout(400);
     ok(!/chapitre|manga|PDF/i.test(await page.evaluate(()=> document.getElementById('app').innerText)), 'forcer l\'écran « ' + v + ' » montre les Réglages');
   }
@@ -117,9 +124,10 @@ async function autre(nav, m){
 async function parcours(nav, m){
   console.log('\n§2 — Ajouter un chapitre, du PDF à la liste');
   const page = await ouvrir(nav, m, 'oui', '00000000-0000-4000-8000-000000000001');
+  await page.evaluate(()=> go('profile')); await page.waitForTimeout(400);
   await page.evaluate(()=> go('discover')); await page.waitForTimeout(400);
-  await page.evaluate(()=> go('settings')); await page.waitForTimeout(400);
-  await page.locator('.reg', { hasText:'Mes chapitres' }).click(); await page.waitForSelector('.chpplace');
+  await page.evaluate(()=> go('profile')); await page.waitForTimeout(400);
+  await page.locator('.mgacces').click(); await page.waitForSelector('.chpplace');
   await decouper(page, 'Ao Ashi - Chapitre 12.pdf');
   ok(/Ao Ashi/.test(await page.lireTexte('.chpserie.on')), 'la bonne série est proposée, déjà choisie');
   await page.photo('1-choix-serie');
@@ -157,11 +165,10 @@ async function parcours(nav, m){
   s = await m.dire();
   egal([s.chapitres[1].etat, s.objets.length], ['envoi', 11], 'jamais marqué prêt');
   page.couper = null; page.puts = 0;
-  await page.entrer(); await page.chapitres();
+  await page.entrer(); await page.serie();
   ok(/Envoi coupé, à reprendre/.test(await page.lireTexte('#chpcorps')), 'la liste le dit');
   await page.photo('4-reprise');
-  await page.locator('.chpcoupe').click(); await page.waitForTimeout(350);
-  await bouton(page, '#sheetin', 'Reprendre').click();
+  await page.locator('.chpcoupe .mgaouvre').click();
   await attendre(page, '8 planches enregistrées');
   egal([page.puts, (await m.dire()).chapitres[1].etat], [5, 'pret'], 'seules les cinq manquantes sont reparties');
   await bouton(page, '#chpenvoi', 'Fermer').click();
@@ -172,8 +179,8 @@ async function parcours(nav, m){
   await page.locator('#chpok').click(); await attendre(page, 'Envoi arrêté');
   page.couper = null; page.puts = 0;
   await page.evaluate(()=> caches.delete('scans-planches'));
-  await page.entrer(); await page.chapitres();
-  await page.locator('.chpcoupe').click(); await page.waitForTimeout(350);
+  await page.entrer(); await page.serie();
+  await page.menu('.chpcoupe');
   await bouton(page, '#sheetin', 'Reprendre').click();
   await attendre(page, 'Rechoisis le même PDF');
   await page.photo('5-rechoisir-pdf');
@@ -190,14 +197,14 @@ async function parcours(nav, m){
   await page.locator('#chpok').click(); await attendre(page, 'Envoi arrêté');
   await bouton(page, '#chpenvoi', 'Reprendre').click(); await attendre(page, '8 planches enregistrées');
   egal((await m.dire()).chapitres.length, 4, 'l\'envoi se termine, sans chapitre en double');
-  await page.evaluate(()=> goBack()); await page.waitForTimeout(950);
+  await page.serie();
   await page.photo('6-mes-chapitres');
 
   console.log('\n§7 — Corriger un chapitre enregistré');
   await page.evaluate(()=> scRangerEnvoi()); await page.waitForTimeout(200);
   /* Une découpe en attente : l'app pose la question avant de l'abandonner. */
   await page.evaluate(()=>{ scan = { phase:'pret', titre:'Autre', etat:{ planches:[], coupes:[] } }; });
-  await page.locator('.chpligne').first().click(); await page.waitForTimeout(350);
+  await page.menu();
   await bouton(page, '#sheetin', 'Voir et corriger').click(); await page.waitForTimeout(350);
   await bouton(page, '#sheetin', 'Continuer').click(); await page.waitForSelector('.scnvig');
   await page.waitForFunction(()=> [...document.querySelectorAll('.scnvig img')].every(i=> i.naturalWidth > 0), null, { timeout:8000 }).catch(()=>{});
@@ -217,14 +224,14 @@ async function parcours(nav, m){
     [['1', '0', '2', '3g', '4', '5', '6'], 6, 31], 'ordre, recollage et retrait enregistrés');
   await page.evaluate(()=> history.back()); await page.waitForTimeout(950);
   egal(await page.evaluate(()=> view), 'chapitres', 'le balayage ramène à la liste');
-  await page.locator('.chpligne').first().click(); await page.waitForTimeout(350);
+  await page.menu();
   await bouton(page, '#sheetin', 'Voir et corriger').click(); await page.waitForSelector('.scnvig'); await page.waitForTimeout(400);
   await page.evaluate(()=> history.back()); await page.waitForTimeout(950);
   egal(await page.evaluate(()=> view), 'chapitres', 'et aussi sans question posée');
 
   console.log('\n§8 — Supprimer pendant une panne, puis débloquer un écart');
   await m.dire({ panne:{ panneEffacer:true } });
-  await page.locator('.chpligne').first().click(); await page.waitForTimeout(350);
+  await page.menu();
   await bouton(page, '#sheetin', 'Supprimer').click(); await page.waitForTimeout(350);
   await bouton(page, '#sheetin', 'Supprimer').click(); await page.waitForTimeout(700);
   ok(/Suppression en attente/.test(await page.lireTexte('#chpcorps')), 'la suppression inachevée se voit');
@@ -259,21 +266,23 @@ async function relecture(nav, m){
   page.couper = 3; page.puts = 0;
   await decouper(page, 'Ao Ashi - Chapitre 21.pdf');
   await page.locator('#chpok').click(); await attendre(page, 'Envoi arrêté');
-  await page.evaluate(()=> goBack()); await page.waitForTimeout(700);
+  await page.serie();
   egal(await page.locator('.chpcoupe').count(), 1, 'le chapitre coupé est dans la liste tout de suite');
 
   /* Cache perdu, puis la carte « rechoisis le PDF » vue depuis l'écran d'ajout. */
   page.couper = null;
   await page.evaluate(()=> caches.delete('scans-planches'));
+  await page.chapitres();
   await page.evaluate(()=>{ envoiScan.blobs = {}; scRelancer(); }); await attendre(page, 'Rechoisis le même PDF');
   await bouton(page, '#chpcorps', 'Ajouter un chapitre').click(); await page.waitForTimeout(450);
   const [choix] = await Promise.all([page.waitForEvent('filechooser', { timeout:4000 }).catch(()=> null), bouton(page, '#chpenvoi', 'Choisir le PDF').click()]);
   ok(choix && typeof choix.setFiles === 'function', '« Choisir le PDF » ouvre le sélecteur sur l\'écran d\'ajout aussi');
   await page.evaluate(()=> goBack()); await page.waitForTimeout(700);
 
-  await page.locator('.chpcoupe').click(); await page.waitForTimeout(350);
+  await page.serie(); await page.menu('.chpcoupe');
   await bouton(page, '#sheetin', 'Supprimer').click(); await page.waitForTimeout(350);
   await bouton(page, '#sheetin', 'Supprimer').click(); await page.waitForTimeout(700);
+  await page.chapitres();
   await bouton(page, '#chpcorps', 'Ajouter un chapitre').click(); await page.waitForTimeout(450);
   egal(await page.locator('.scnchoix').count(), 1, 'supprimer un envoi coupé rend l\'écran d\'ajout, pas un écran vide');
   await page.evaluate(()=> goBack()); await page.waitForTimeout(700);
@@ -296,10 +305,10 @@ async function relecture(nav, m){
   await page.locator('#chpok').click(); await attendre(page, 'Envoi arrêté');
   await m.dire({ plafond:plafond });
   await page.evaluate(()=> goBack()); await page.waitForTimeout(700);
-  await page.locator('.chpcoupe').click(); await page.waitForTimeout(350);
+  await page.serie(); await page.menu('.chpcoupe');
   await bouton(page, '#sheetin', 'Reprendre').click(); await attendre(page, '8 planches enregistrées');
   egal(await page.evaluate(()=> [scan.phase, scan.numero, scan.etat && scan.etat.planches.length]), ['pret', 23, 8], 'la découpe refusée survit à la reprise d\'un autre chapitre');
-  await page.locator('.chpligne:not([disabled])').first().click(); await page.waitForTimeout(350);
+  await page.menu();
   await bouton(page, '#sheetin', 'Voir et corriger').click(); await page.waitForTimeout(350);
   ok(/découpe n'est pas enregistrée/.test(await page.lireTexte('#sheetin')), 'et l\'app demande avant de l\'abandonner');
   await bouton(page, '#sheetin', 'Continuer').click(); await page.waitForSelector('.scnvig');
@@ -310,7 +319,7 @@ async function relecture(nav, m){
   egal(r, [true, 0], 'un geste pendant l\'enregistrement est refusé, pas perdu');
   await page.evaluate(()=>{ scan.sel = [scan.etat.planches[0].id]; scDeplacer(1); });
   await page.evaluate(()=> goBack()); await page.waitForTimeout(700);
-  await bouton(page, '#chpcorps', 'Ajouter un chapitre').click(); await page.waitForTimeout(350);
+  await page.locator('header button[aria-label="Ajouter un chapitre"]').click(); await page.waitForTimeout(350);
   ok(/corrections ne sont pas enregistrées/.test(await page.lireTexte('#sheetin')), 'des corrections en attente ne partent pas sans question');
   await bouton(page, '#sheetin', 'Continuer').click(); await page.waitForSelector('.scnchoix');
 

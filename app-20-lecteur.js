@@ -1,0 +1,594 @@
+"use strict";
+/* ===========================================================================
+   LE LECTEUR — SPEC-13, LOT C1 (28/12/2026)
+
+   SENS UNIQUE : de gauche à droite. La planche suivante est à DROITE, partout :
+   le doigt, les bords, la barre. Aucun réglage.
+
+   TROIS PLANCHES DANS LA PAGE, jamais plus : la précédente, l'affichée, la
+   suivante. Décodée, une planche pèse environ 4,6 Mo ; soixante et une feraient
+   recharger l'app par iOS.
+
+   LE RETOUR EN ARRIÈRE part des 28 premiers points (`swipeBack`, app-02), et de là
+   seulement. Partout ailleurs, glisser vers la droite rend la planche précédente.
+   Zoomé, le doigt déplace la planche et rien d'autre.
+
+   UN CHAPITRE S'OUVRE ENTIER OU PAS DU TOUT : le serveur compte et signe toutes les
+   planches d'un coup. À la limite du jour, il refuse avant la première, donc
+   jamais de planche vide au milieu.
+   =========================================================================== */
+
+/* ============================ 1. Les planches gardées ============================
+
+   Épargnées par les mises à jour (`GARDES`, sw.js), effacées à la déconnexion et au
+   refus du serveur. iOS peut les effacer sans prévenir : l'index dit ce qu'on CROIT
+   avoir, le cache est toujours relu avant d'ouvrir. */
+const LC_CACHE = 'scans-lecture', LC_INDEX = 'ms.scans.local', LC_MAX = 300e6;
+const lcVignettes = {};
+let lcLocal = null, lcGen = 0, lcMenageFait = false;
+/* Les chapitres en train d'arriver. Quitter l'écran ne les arrête pas : y revenir doit
+   retrouver le même, pas le redemander et le compter deux fois dans la journée. */
+const lcVols = {};
+
+function lcAdresse(id, cle){ return location.origin + '/__lecture/' + id + '/' + cle; }
+async function lcOuvrirCache(){ try{ return await caches.open(LC_CACHE); }catch(e){ return null; } }
+function lcIndex(){
+  const uid = db.auth && db.auth.uid;
+  if(!lcLocal || lcLocal.uid !== uid){
+    let x = null; try{ x = JSON.parse(localStorage.getItem(LC_INDEX)); }catch(e){}
+    lcLocal = x && x.uid === uid && x.l ? x : { uid:uid, l:{} };
+  }
+  return lcLocal.l;
+}
+function lcGarderIndex(){ try{ localStorage.setItem(LC_INDEX, JSON.stringify(lcLocal)); }catch(e){} }
+function lcComplet(id){ const x = lcIndex()[id]; return !!(x && x.plein); }
+function lcBilan(){
+  const l = lcIndex(), k = Object.keys(l).filter(id=> l[id].plein);
+  return { n:k.length, octets:k.reduce((s, id)=> s + l[id].octets, 0) };
+}
+function lcOublier(){
+  lcGen++; lcFermer(); lcLocal = null; lcMenageFait = false;
+  Object.keys(lcVols).forEach(k=>{ delete lcVols[k]; });
+  Object.keys(lcVignettes).forEach(lcJeterVignette);
+  try{ localStorage.removeItem(LC_INDEX); }catch(e){}
+  if(typeof caches !== 'undefined') caches.delete(LC_CACHE).catch(()=>{});
+}
+function lcJeterVignette(id){ if(lcVignettes[id]){ URL.revokeObjectURL(lcVignettes[id]); delete lcVignettes[id]; } }
+async function lcJeterChapitre(id){
+  const x = lcIndex()[id];
+  if(!x) return;
+  delete lcIndex()[id]; lcGarderIndex(); lcJeterVignette(id);
+  const k = await lcOuvrirCache();
+  if(k) for(const c of x.pl.map(p=> p[0]).concat('vignette')) await k.delete(lcAdresse(id, c)).catch(()=>{});
+}
+/* Les plus anciennement OUVERTS partent d'abord. */
+function lcFairePlace(id, octets){
+  const l = lcIndex(), autres = Object.keys(l).filter(x=> x !== id).sort((a, b)=> l[a].vu - l[b].vu);
+  let total = autres.reduce((s, x)=> s + l[x].octets, 0) + octets;
+  while(total > LC_MAX && autres.length){ const x = autres.shift(); total -= l[x].octets; lcJeterChapitre(x); }
+}
+/* Un chapitre supprimé ailleurs part aussi d'ici. Une fois par ouverture de l'app,
+   le cache est comparé à l'index : l'un peut disparaître sans l'autre. */
+async function lcMenage(chapitres){
+  const vivants = {}; chapitres.forEach(c=>{ if(c.etat === 'pret') vivants[c.id] = 1; });
+  for(const id of Object.keys(lcIndex())) if(!vivants[id]) await lcJeterChapitre(id);
+  if(lcMenageFait) return;
+  lcMenageFait = true;
+  try{
+    if(!await caches.has(LC_CACHE)) return;
+    const k = await caches.open(LC_CACHE), vus = {};
+    for(const r of await k.keys()){
+      const [id, cle] = r.url.split('/__lecture/')[1].split('/'), x = lcIndex()[id];
+      if(!x || (cle !== 'vignette' && !x.pl.some(p=> p[0] === cle))) await k.delete(r);
+      else if(cle !== 'vignette') vus[id] = (vus[id] || 0) + 1;
+    }
+    const l = lcIndex();
+    Object.keys(l).forEach(id=>{ if(l[id].plein && (vus[id] || 0) < l[id].pl.length) l[id].plein = false; });
+    lcGarderIndex();
+  }catch(e){}
+}
+
+/* La vignette est fabriquée une fois, petite : la liste n'ouvre jamais une planche
+   entière pour en montrer 52 points de large. */
+async function lcFaireVignette(id, blob){
+  const u = URL.createObjectURL(blob);
+  try{
+    const im = new Image(); im.src = u; await im.decode();
+    const t = document.createElement('canvas'), w = im.naturalWidth, h = Math.min(im.naturalHeight, w * 1.4);
+    t.width = 156; t.height = 218;
+    t.getContext('2d').drawImage(im, 0, 0, w, h, 0, 0, 156, 218);
+    return await new Promise(f=> t.toBlob(f, 'image/jpeg', 0.8));
+  }catch(e){ return null; }finally{ URL.revokeObjectURL(u); }
+}
+async function lcChargerVignette(id){
+  if(lcVignettes[id]) return;
+  const g = lcGen, k = await lcOuvrirCache(), x = lcIndex()[id];
+  if(!k || !x) return;
+  let r = await k.match(lcAdresse(id, 'vignette'));
+  if(!r){
+    const p = await k.match(lcAdresse(id, x.pl[0][0])), b = p && await lcFaireVignette(id, await p.blob());
+    if(!b || g !== lcGen) return;
+    r = new Response(b);
+    await k.put(lcAdresse(id, 'vignette'), r.clone()).catch(()=>{});
+  }
+  const b = await r.blob();
+  if(g !== lcGen || lcVignettes[id] || !b.size) return;
+  lcVignettes[id] = URL.createObjectURL(b);
+  document.querySelectorAll('[data-mgavig="'+id+'"]').forEach(el=>{ el.innerHTML = '<img alt="" src="'+lcVignettes[id]+'">'; });
+}
+
+/* ============================ 2. Ouvrir ============================ */
+
+/* `lc` est le chapitre à l'écran. Un téléchargement continue sur SON objet même
+   quand on a quitté l'écran : ses planches sont déjà comptées dans la journée. */
+let lc = null;
+const LC_PATIENCE = 45000;
+
+/* Le chapitre suivant PREND LA PLACE du précédent dans l'historique : le retour
+   ramène là d'où l'on a ouvert le lecteur, pas au chapitre d'avant. */
+async function lcOuvrir(id){
+  if(view === 'lecteur') await scFermerFeuille();
+  if(view === 'lecteur') return go('lecteur', { id:id, from:params.from }, 'none', { remplacer:true });
+  go('lecteur', { id:id, from:view }, 'enter');
+}
+function viewLecteur(){
+  if(!scansOuverts()) return viewSettings();
+  setTimeout(lcInstaller, 0);
+  const c = scChapitre(params.id);
+  return '<div class="lctecran" id="lctecran" data-id="'+esc(params.id || '')+'">'+
+    '<div class="lctscene" id="lctscene"><div class="lctbande" id="lctbande"></div></div>'+
+    '<div class="lcthaut" id="lcthaut"><button class="iconbtn" aria-label="Quitter la lecture" onclick="goBack()">'+I.back+'</button>'+
+      '<div class="lctnom"><span>'+esc(c ? scNomFiche(c.type, c.fiche) : '')+'</span><b>'+(c ? 'Chapitre '+esc(scNum(c.numero)) : 'Chapitre')+'</b></div>'+
+      '<button class="lcttourner" id="lcttourner" onclick="lcTourner()" hidden>Tourner</button></div>'+
+    '<div class="lctailleurs" id="lctailleurs" hidden></div>'+
+    '<div class="lctbas" id="lctbas"></div></div>';
+}
+/* L'app se redessine toute seule (une synchronisation finie). Le lecteur, lui, reste
+   en place : le reconstruire perdrait le zoom et ferait clignoter la planche. */
+function lcEnPlace(){
+  const e = document.getElementById('lctecran');
+  return !!(e && lc && lc.id === params.id && e.dataset.id === params.id && scansOuverts());
+}
+function lcInstaller(){
+  const s = document.getElementById('lctscene');
+  if(view !== 'lecteur' || !s) return;
+  if(!s.dataset.arme){ s.dataset.arme = '1'; lcArmer(s); }
+  if(!lc || lc.id !== params.id) return lcDemarrer(params.id);
+  lcDessiner();
+}
+function lcFermer(){
+  if(!lc) return;
+  const l = lc; lc = null; l.ferme = true;
+  clearTimeout(l.touche);
+  Object.keys(l.img).forEach(k=> lcLacher(l, k));
+  if(l.eveil) l.eveil.release().catch(()=>{});
+  mgEnvoyer();
+}
+function lcDire(l, err){
+  if(l !== lc) return;
+  l.phase = err.refus === 'jour' ? 'limite' : 'erreur'; l.err = err.message; l.reseau = err.code === 'reseau';
+  lcDessiner();
+}
+/* Une planche affichée peut être faite de plusieurs images (recollées au lot B). */
+function lcPlanches(pl){
+  const r = [];
+  pl.forEach(p=>{
+    const im = { c:p[0], w:p[1], h:p[2] };
+    if(p[3] && r.length) r[r.length-1].im.push(im); else r.push({ cle:p[0], im:[im] });
+  });
+  r.forEach(p=>{ p.w = Math.max.apply(null, p.im.map(x=> x.w)); p.h = p.im.reduce((s, x)=> s + x.h * p.w / x.w, 0); });
+  return r;
+}
+async function lcDemarrer(id){
+  lcFermer();
+  const c = scChapitre(id), vol = lcVols[id];
+  if(vol && c && vol.c.maj === c.maj){
+    lc = vol; vol.ferme = false; vol.barres = true; vol.z = 1; vol.x = vol.y = 0; vol.tourne = false;
+    if(vol.phase === 'pret'){ vol.i = lcDepart(vol, mgLecture(c)); lcLue(vol); }
+    lcDessiner(); lcVeiller();
+    return;
+  }
+  const l = lc = { id:id, c:c, phase:'attente', pl:[], img:{}, urls:{}, i:0, z:1, x:0, y:0, barres:true, gen:lcGen,
+    connu:c && c.lecture ? c.lecture.maj : 0 };
+  lcDessiner(); lcVeiller();
+  lcVols[id] = l;
+  try{ await lcCharger(l, id, c); }finally{ if(lcVols[id] === l && !l.encours) delete lcVols[id]; }
+}
+async function lcCharger(l, id, c){
+  if(!c || c.etat !== 'pret') return lcDire(l, scErreur('absent', 'Ce chapitre n\'est plus disponible.'));
+  const vieux = lcIndex()[id], cache = await lcOuvrirCache();
+  /* Corrigé depuis (planche retirée, ordre changé) : on redemande l'ordre, ce qui ne
+     compte pas dans la limite. Sans réseau, l'ancien ordre vaut mieux que rien. */
+  let pl = vieux && vieux.pl, manque = null, rep = null, coupe = null, maj = c.maj;
+  try{
+    if(vieux && vieux.maj !== c.maj)
+      try{ rep = await scServeur({ action:'lire', id:id, cles:[] }); pl = null; }catch(e){ if(e.refus) throw e; maj = vieux.maj; }   // panne : à redemander la prochaine fois
+    if(rep) pl = rep.planches.map(p=> [p.c, p.w, p.h, p.g ? 1 : 0]);
+    if(pl){
+      manque = [];
+      const la = {};
+      if(cache) await Promise.all(pl.map(async p=>{ if(await cache.match(lcAdresse(id, p[0]))) la[p[0]] = 1; }));
+      pl.forEach(p=>{ if(!la[p[0]]) manque.push(p[0]); });
+    }
+    if(l.ferme) return;
+    if(!manque || manque.length)
+      try{
+        rep = await scServeur({ action:'lire', id:id, cles:manque || undefined });
+        rep.planches.forEach(p=>{ if(p.url) l.urls[p.c] = p.url; });
+        if(!pl) pl = rep.planches.map(p=> [p.c, p.w, p.h, p.g ? 1 : 0]);
+      }catch(e){
+        /* Hors connexion, ou serveur en panne, avec une partie du chapitre : on lit cette partie. */
+        if(e.refus || !pl || manque.length === pl.length) throw e;
+        coupe = e;
+      }
+  }catch(e){ if(e.refus === 'introuvable') chargerChapitres(true); return lcDire(l, e); }
+  if(l.gen !== lcGen || !pl.length) return;
+  pl.forEach(p=>{ l.img[p[0]] = { e:!manque || manque.indexOf(p[0]) >= 0 ? coupe ? 'rate' : 'attente' : 'local' }; });
+  lcFairePlace(id, c.octets);
+  /* La première planche a changé : la vignette aussi. */
+  if(vieux && vieux.pl[0][0] !== pl[0][0]){ lcJeterVignette(id); if(cache) cache.delete(lcAdresse(id, 'vignette')).catch(()=>{}); }
+  lcIndex()[id] = { vu:Date.now(), maj:maj, octets:c.octets, pl:pl, plein:!!manque && !manque.length };
+  lcGarderIndex();
+  try{ if(navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(()=>{}); }catch(e){}
+  l.pl = lcPlanches(pl);
+  l.i = lcDepart(l, mgLecture(c)); l.phase = 'pret';
+  if(l === lc){ lcDessiner(); lcLue(l); }
+  if(Object.keys(l.urls).length) lcTelecharger(l, cache);
+  if(!mesChapitres.quand || Date.now() - mesChapitres.quand > 15000) chargerChapitres(true); else lcAilleurs();
+}
+/* Lu : on le relit depuis le début. Sinon la planche exacte, retrouvée par son
+   image : son rang a pu changer. */
+function lcDepart(l, v){
+  if(v.lu) return 0;
+  const i = v.cle ? lcRang(l, v.cle) : -1;
+  return i >= 0 ? i : Math.max(0, Math.min(v.planche, l.pl.length - 1));
+}
+function lcRang(l, cle){ return l.pl.findIndex(p=> p.im.some(x=> x.c === cle)); }
+
+/* ============================ 3. Télécharger ============================ */
+
+/* L'AFFICHÉE D'ABORD, ET SEULE : lancée avec trois autres, elle partagerait le
+   réseau avec elles et arriverait en dernier. Puis la suite, puis ce qui précède. */
+async function lcTelecharger(l, cache){
+  if(l.encours) return;
+  l.encours = true; lcVols[l.id] = l;
+  const suivante = ()=>{
+    const n = l.pl.length;
+    for(let k = 0; k < n; k++){
+      const p = l.pl[(l.i + k) % n], x = p && p.im.find(x=> l.img[x.c].e === 'attente' && l.urls[x.c]);
+      if(x) return x.c;
+    }
+    return null;
+  };
+  const une = async cle=>{
+    const im = l.img[cle]; im.e = 'charge';
+    for(let essai = 0; essai < 2; essai++){
+      const ctrl = new AbortController(), t = setTimeout(()=> ctrl.abort(), LC_PATIENCE);
+      try{
+        const r = await fetch(l.urls[cle], { signal:ctrl.signal });
+        if(!r.ok) break;                       // adresse périmée : il en faut une autre
+        const b = await r.blob();
+        if(!b.size) break;
+        if(l.gen !== lcGen) return;
+        let garde = false;
+        /* Évincé pendant qu'il arrivait : ses images ne seraient comptées nulle part. */
+        if(cache && lcIndex()[l.id]) try{ await cache.put(lcAdresse(l.id, cle), new Response(b)); garde = true; }catch(e){}
+        if(garde && l.gen === lcGen && !lcIndex()[l.id]){ garde = false; await cache.delete(lcAdresse(l.id, cle)).catch(()=>{}); }
+        if(l.gen !== lcGen){ if(cache) caches.delete(LC_CACHE).catch(()=>{}); return; }
+        /* Appareil plein : la planche reste en mémoire, le temps de la lecture. */
+        im.e = 'local'; if(!garde){ im.blob = b; l.volatile = true; }
+        lcArrivee(l, cle);
+        return;
+      }catch(e){ if(navigator.onLine === false) break; }
+      finally{ clearTimeout(t); }
+    }
+    im.e = 'rate'; delete l.urls[cle]; lcArrivee(l, cle);
+  };
+  const premiere = suivante();
+  if(premiere) await une(premiere);
+  const ouvrier = async ()=>{ for(let c; l.gen === lcGen && (c = suivante());) await une(c); };
+  await Promise.all([ouvrier(), ouvrier(), ouvrier(), ouvrier()]);
+  l.encours = false; if(lcVols[l.id] === l) delete lcVols[l.id];
+  if(l.gen !== lcGen) return;
+  const x = lcIndex()[l.id];
+  if(x && !l.volatile && Object.keys(l.img).every(k=> l.img[k].e === 'local')){ x.plein = true; lcGarderIndex(); lcChargerVignette(l.id); }
+  if(l === lc) lcCompterRecu();
+}
+function lcArrivee(l, cle){ if(l === lc){ const i = lcRang(l, cle); if(Math.abs(i - l.i) <= 1) lcPoser(); lcCompterRecu(); } }
+/* Les planches ratées, avec des adresses neuves. Au retour du réseau, au réveil de
+   l'écran, ou à la main. */
+async function lcRelancer(){
+  const l = lc;
+  if(!l) return;
+  if(l.phase === 'erreur' && l.reseau) return lcDemarrer(l.id);
+  const cles = Object.keys(l.img).filter(k=> l.img[k].e === 'rate');
+  if(l.phase !== 'pret' || !cles.length || l.relance) return;
+  l.relance = true; cles.forEach(k=>{ l.img[k].e = 'attente'; }); lcPoser();
+  try{
+    (await scServeur({ action:'lire', id:l.id, cles:cles })).planches.forEach(p=>{ if(p.url) l.urls[p.c] = p.url; });
+  }catch(e){ if(l === lc) toast(e.message); }
+  cles.forEach(k=>{ if(!l.urls[k]) l.img[k].e = 'rate'; });
+  l.relance = false;
+  if(l !== lc) return;
+  lcPoser(); lcTelecharger(l, await lcOuvrirCache());
+}
+function lcRevenu(){ if(!lc) return; lcVeiller(); lcRelancer(); chargerChapitres(true); }
+/* iOS rend l'écran verrouillable dès qu'on quitte l'app : à redemander au retour. */
+async function lcVeiller(){
+  const l = lc;
+  try{ const v = await navigator.wakeLock.request('screen'); if(l !== lc) v.release(); else l.eveil = v; }catch(e){}
+}
+
+/* L'image d'une planche, sortie du cache au moment où elle sert. */
+async function lcSortir(l, cle){
+  const im = l.img[cle];
+  if(im.url || im.sort || im.e !== 'local') return;
+  im.sort = true;
+  let b = im.blob;
+  if(!b){ const k = await lcOuvrirCache(), r = k && await k.match(lcAdresse(l.id, cle)); b = r && await r.blob(); }
+  im.sort = false;
+  if(l !== lc) return;
+  if(b && b.size) im.url = URL.createObjectURL(b);
+  else{ im.e = 'rate'; const x = lcIndex()[l.id]; if(x){ x.plein = false; lcGarderIndex(); } }   // iOS l'a effacée entre-temps
+  lcPoser();
+}
+function lcLacher(l, cle){ const im = l.img[cle]; if(im.url){ URL.revokeObjectURL(im.url); im.url = ''; } }
+
+/* ============================ 4. Dessiner ============================ */
+
+function lcDessiner(){
+  const b = document.getElementById('lctbande');
+  if(!b || !lc) return;
+  if(lc.phase !== 'pret'){ b.innerHTML = lcMessage(lc); b.style.transform = ''; }
+  else{ b.innerHTML = ''; lcPoser(); lcPlacer(0); }
+  lcBarres();
+}
+function lcMessage(l){
+  if(l.phase === 'attente') return '<div class="lctpage"><div class="lctmot" role="status"><i class="lctrond"></i><span>Ouverture…</span></div></div>';
+  const d = new Date(), h = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1)).getHours();
+  const ici = (scEtatConnu() || { chapitres:[] }).chapitres.filter(c=> c.id !== l.id && c.etat === 'pret' && lcComplet(c.id)).slice(0, 6);
+  return '<div class="lctpage"><div class="lctmot" role="alert">'+
+    (l.phase === 'limite' ? '<b>Limite du jour atteinte</b><span>Ce chapitre s\'ouvrira après '+h+' h, cette nuit.</span>' : '<b>Ce chapitre ne s\'ouvre pas</b><span>'+esc(l.err)+'</span>'+
+      (l.reseau ? '<span>Il n\'est pas encore sur cet appareil.</span>' : '')+'<button class="btn" onclick="lcDemarrer(\''+escJs(l.id)+'\')">Réessayer</button>')+
+    (ici.length ? '<span class="lctici">Déjà sur cet appareil :</span>'+ici.map(c=> '<button class="btn ghost" onclick="lcOuvrir(\''+escJs(c.id)+'\')">'+esc(scNomFiche(c.type, c.fiche))+' · '+esc(scNum(c.numero))+'</button>').join('') : '')+
+    '</div></div>';
+}
+/* Garde les nœuds déjà posés : reconstruire la planche affichée la ferait
+   clignoter. `data-etat` dit ce qui y est dessiné. */
+function lcPoser(){
+  const l = lc, b = document.getElementById('lctbande');
+  if(!l || !b || l.phase !== 'pret') return;
+  const n = l.pl.length, veut = {};
+  for(let i = Math.max(0, l.i - 1); i <= Math.min(n, l.i + 1); i++) veut[i] = lcEtatPage(l, i);
+  Array.from(b.children).forEach(el=>{ if(!(el.dataset.i in veut)) el.remove(); });
+  Object.keys(veut).forEach(i=>{
+    let el = b.querySelector('[data-i="'+i+'"]');
+    if(!el){ el = document.createElement('div'); el.className = 'lctpage'; el.dataset.i = i; el.style.left = (100 * i)+'%'; b.appendChild(el); }
+    if(el.dataset.etat !== veut[i]){ el.dataset.etat = veut[i]; el.innerHTML = lcPage(l, +i); }
+  });
+  /* Les images hors de portée rendent leur mémoire. */
+  l.pl.forEach((p, i)=>{ if(Math.abs(i - l.i) > 2) p.im.forEach(x=> lcLacher(l, x.c)); });
+  /* Sans toucher à la bande : une planche qui arrive ne coupe pas le geste en cours. */
+  lcTransfo();
+}
+function lcEtatPage(l, i){
+  if(i >= l.pl.length) return 'fin' + JSON.stringify([l.c.numero, (mgApres(l.c, 1) || {}).id]);
+  const p = l.pl[i], im = p.im.map(x=> l.img[x.c]);
+  if(im.some(x=> x.e === 'rate')) return 'rate';
+  p.im.forEach(x=> lcSortir(l, x.c));
+  return im.every(x=> x.url) ? 'ok ' + lcTaille(l, i).join() + im[0].url : 'attente';
+}
+function lcPage(l, i){
+  if(i >= l.pl.length) return lcFin(l);
+  const p = l.pl[i], im = p.im.map(x=> l.img[x.c]);
+  if(im.some(x=> x.e === 'rate')) return '<div class="lctmot"><b>Planche '+(i+1)+' non chargée</b><span>Vérifie ta connexion, puis réessaie.</span><button class="btn" onclick="lcRelancer()">Réessayer</button></div>';
+  if(!im.every(x=> x.url)) return '<div class="lctmot" role="status"><i class="lctrond"></i><span>Planche '+(i+1)+'</span></div>';
+  const [w, h] = lcTaille(l, i);
+  return '<div class="lctimg" style="width:'+w+'px;height:'+h+'px">'+p.im.map((x, k)=>
+    '<img alt="'+(k ? '' : 'Planche '+(i+1))+'" draggable="false" decoding="async" src="'+esc(im[k].url)+'" style="height:'+(100 * x.h * p.w / x.w / p.h)+'%">').join('')+'</div>';
+}
+function lcTaille(l, i){
+  const s = document.getElementById('lctscene'), W = s.clientWidth, H = s.clientHeight, p = l.pl[i], t = l.tourne && i === l.i;
+  const k = t ? Math.min(H / p.w, W / p.h) : Math.min(W / p.w, H / p.h);
+  return [Math.round(p.w * k), Math.round(p.h * k)];
+}
+function mgApres(c, sens){
+  const l = mgPrets(c.type, c.fiche), i = l.findIndex(x=> x.id === c.id);
+  return i < 0 ? null : l[i + sens] || null;
+}
+function lcFin(l){
+  const s = mgApres(l.c, 1), n = s && esc(scNum(s.numero)), trou = s && mgManque(l.c.numero, s.numero), fJs = '(\''+escJs(l.c.type)+'\','+(+l.c.fiche)+')';
+  return '<div class="lctmot lctfin"><i class="lctcoche">'+I.check+'</i><b>Chapitre '+esc(scNum(l.c.numero))+' terminé</b>'+
+    (!s ? '<span>Tu es à jour : c\'est le dernier chapitre ajouté.</span><button class="btn" onclick="scAjouter'+fJs+'">Ajouter un chapitre</button>'
+      : trou ? '<div class="scnmot"><b>Il te manque '+esc(trou)+'</b><span>Le suivant enregistré est le '+n+'.</span></div><button class="btn" onclick="lcOuvrir(\''+escJs(s.id)+'\')">Lire quand même le chapitre '+n+'</button>'
+      : '<span>Suivant : chapitre '+n+'</span><button class="btn" onclick="lcOuvrir(\''+escJs(s.id)+'\')">Chapitre suivant</button>')+
+    '<button class="btn ghost" onclick="mgVersChapitres'+fJs+'">Mes chapitres</button></div>';
+}
+function lcBarres(){
+  const l = lc, e = document.getElementById('lctecran');
+  if(!l || !e) return;
+  const pret = l.phase === 'pret', n = l.pl.length, fin = pret && l.i >= n, i = Math.min(l.i, n - 1);
+  e.classList.toggle('lctnu', pret && !l.barres && !fin);
+  const t = document.getElementById('lcttourner'), p = l.pl[l.i];
+  t.hidden = !(p && p.w > p.h); t.textContent = l.tourne ? 'Remettre droit' : 'Tourner';
+  const b = document.getElementById('lctbas');
+  if(!pret || fin){ b.innerHTML = ''; return; }
+  if(!b.firstChild){
+    const pas = (sens, nom, trace)=> '<button class="iconbtn" aria-label="'+nom+'" onclick="lcVoisin('+sens+')"'+(mgApres(l.c, sens) ? '' : ' disabled')+'>'+
+      '<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="'+trace+'"/></svg></button>';
+    b.innerHTML = '<div class="lctrang">'+pas(-1, 'Chapitre précédent', 'M18 6v12l-9-6zM6 6v12')+
+      '<input type="range" id="lctcurseur" aria-label="Planche" min="1" step="1" oninput="lcTenir(+this.value)" onchange="lcLacherCurseur(+this.value)">'+
+      pas(1, 'Chapitre suivant', 'M6 6v12l9-6zM18 6v12')+'</div><div class="lctpied"><b id="lctou"></b><span id="lctrecu"></span></div>';
+  }
+  const c = document.getElementById('lctcurseur');
+  c.max = n; if(!l.tient){ c.value = i + 1; lcCompter(i + 1); }
+  lcCompterRecu();
+}
+/* Une planche qui arrive ne touche qu'à ce compteur : reposer le curseur l'arracherait
+   au doigt qui le tient. */
+function lcTenir(n){ if(lc) lc.tient = true; lcCompter(n); }
+function lcLacherCurseur(n){ if(!lc) return; lc.tient = false; lcAller(n - 1); lcBarres(); }
+function lcCompterRecu(){
+  const l = lc, el = document.getElementById('lctrecu');
+  if(!l || !el) return;
+  const recu = Object.keys(l.img).filter(k=> l.img[k].e === 'local').length, total = Object.keys(l.img).length;
+  el.textContent = recu < total ? 'Reçu : ' + recu + ' sur ' + total : l.volatile ? '' : 'Sur cet appareil';
+}
+function lcCompter(n){ document.getElementById('lctou').textContent = n + ' sur ' + lc.pl.length; }
+function lcVoisin(sens){
+  const s = lc && mgApres(lc.c, sens);
+  if(!s) return;
+  const trou = sens > 0 && mgManque(lc.c.numero, s.numero);
+  if(trou) return mgOuvrirSuite(lc.c.type, lc.c.fiche, { mot:'suivant', c:s, apres:lc.c });
+  lcOuvrir(s.id);
+}
+
+/* ============================ 5. Tourner les pages ============================ */
+
+const LC_BORD = 28;      // le même que `swipeBack` : en deçà, le doigt quitte la lecture
+function lcZoome(){ return !!lc && lc.z > 1; }
+function lcPlacer(dx, doux){
+  const b = document.getElementById('lctbande'), l = lc;
+  if(!b || !l) return;
+  b.classList.toggle('lctdoux', !!doux);
+  b.style.transform = 'translate3d(calc('+(-100 * l.i)+'% + '+dx+'px),0,0)';
+  lcTransfo();
+}
+function lcTransfo(){
+  const l = lc, im = document.querySelector('#lctbande [data-i="'+l.i+'"] .lctimg');
+  if(im) im.style.transform = l.z > 1 || l.tourne ? 'translate('+l.x+'px,'+l.y+'px) scale('+l.z+')'+(l.tourne ? ' rotate(90deg)' : '') : '';
+}
+/* N'agrandit jamais vers le vide : la planche ne quitte pas les bords. */
+function lcZoomer(z, x, y){
+  const l = lc, s = document.getElementById('lctscene');
+  if(!l.pl[l.i]) return;
+  let [w, h] = lcTaille(l, l.i); if(l.tourne) [w, h] = [h, w];
+  l.z = Math.max(1, Math.min(4, z));
+  const mx = Math.max(0, (w * l.z - s.clientWidth) / 2), my = Math.max(0, (h * l.z - s.clientHeight) / 2);
+  l.x = Math.max(-mx, Math.min(mx, x)); l.y = Math.max(-my, Math.min(my, y));
+  lcPlacer(0);
+}
+function lcAller(i, doux){
+  const l = lc;
+  if(!l || l.phase !== 'pret') return;
+  i = Math.max(0, Math.min(l.pl.length, i));
+  if(i === l.i) return lcPlacer(0, doux);
+  l.i = i; l.z = 1; l.x = l.y = 0; l.tourne = false;
+  lcPoser(); lcPlacer(0, doux && !matchMedia('(prefers-reduced-motion: reduce)').matches); lcBarres();
+  if(i < l.pl.length) mgNoter(l.c, i, l.pl[i].cle);
+  lcLue(l);
+}
+function lcLue(l){ if(l.i >= l.pl.length - 1) mgFini(l.c); }
+function lcTourner(){ const l = lc; if(!l) return; l.tourne = !l.tourne; l.z = 1; l.x = l.y = 0; lcPoser(); lcBarres(); }
+
+/* Des évènements de pointeur : le doigt et la souris passent par le même chemin.
+   `touch-action:none` sur la scène empêche iOS de prendre le geste pour lui. */
+function lcArmer(s){
+  const doigts = new Map();
+  let g = null, tape = 0, tx = 0, ty = 0;
+  const milieu = ()=>{ const [a, b] = Array.from(doigts.values()), r = s.getBoundingClientRect();
+    return { d:Math.hypot(a.x - b.x, a.y - b.y) || 1, x:(a.x + b.x) / 2 - r.left - r.width / 2, y:(a.y + b.y) / 2 - r.top - r.height / 2 }; };
+  const oublierTape = ()=>{ if(lc) clearTimeout(lc.touche); tape = 0; };
+  s.addEventListener('gesturestart', e=> e.preventDefault());
+  s.addEventListener('pointerdown', e=>{
+    if(!lc || lc.phase !== 'pret' || (e.pointerType === 'mouse' && e.button)) return;
+    doigts.set(e.pointerId, { x:e.clientX, y:e.clientY });
+    if(doigts.size === 1) g = { x:e.clientX, y:e.clientY, t:Date.now(), x0:lc.x, y0:lc.y, sorte:'', dx:0, bouton:!!e.target.closest('button'),
+      bord:e.pointerType !== 'mouse' && e.clientX <= LC_BORD && lc.z === 1 };
+    else if(doigts.size === 2 && lc.i < lc.pl.length && !(g && g.bord && g.sorte)){
+      const m = milieu(); oublierTape();
+      g = { sorte:'pince', m:m, z:lc.z, x0:lc.x, y0:lc.y }; lcPlacer(0);
+    }
+  });
+  s.addEventListener('pointermove', e=>{
+    const p = doigts.get(e.pointerId);
+    if(!p || !g || !lc) return;
+    p.x = e.clientX; p.y = e.clientY;
+    if(g.sorte === 'pince'){
+      if(doigts.size < 2) return;
+      const m = milieu(), z = Math.max(1, Math.min(4, g.z * m.d / g.m.d)), k = z / g.z;
+      return lcZoomer(z, m.x - (g.m.x - g.x0) * k, m.y - (g.m.y - g.y0) * k);
+    }
+    if(doigts.size > 1 || g.sorte === 'mort') return;
+    const dx = e.clientX - g.x, dy = e.clientY - g.y;
+    if(!g.sorte){
+      if(Math.hypot(dx, dy) < 9) return;
+      oublierTape();
+      /* Tournée, la planche se lit téléphone couché : « à droite » est en bas. */
+      const u = lc.tourne ? dy : dx, v = lc.tourne ? dx : dy;
+      g.sorte = lc.z > 1 ? 'bouge' : g.bord || Math.abs(u) < Math.abs(v) ? 'mort' : 'page';
+      if(g.sorte === 'mort') return;
+      try{ s.setPointerCapture(e.pointerId); }catch(x){}
+    }
+    if(g.sorte === 'bouge') return lcZoomer(lc.z, g.x0 + dx, g.y0 + dy);
+    g.dx = lc.tourne ? dy : dx;
+    if(!lc.tourne) lcPlacer((lc.i === 0 && dx > 0) || (lc.i === lc.pl.length && dx < 0) ? dx / 3 : dx);
+  });
+  const lever = e=>{
+    if(!doigts.delete(e.pointerId) || !g || !lc) return;
+    const f = g;
+    if(f.sorte === 'pince'){
+      if(doigts.size) return;
+      g = null;
+      if(lc.z < 1.08) lcZoomer(1, 0, 0);
+      return;
+    }
+    if(doigts.size) return;
+    g = null;
+    if(e.type === 'pointercancel') return lcPlacer(0, true);
+    if(f.sorte === 'page'){
+      const large = lc.tourne ? s.clientHeight : s.clientWidth, vite = Math.abs(f.dx) > 24 && Math.abs(f.dx) / (Date.now() - f.t) > 0.35;
+      return lcAller(lc.i + (vite || Math.abs(f.dx) > large * 0.18 ? (f.dx < 0 ? 1 : -1) : 0), true);
+    }
+    if(f.sorte || f.bouton || Date.now() - f.t > 500) return;
+    const r = s.getBoundingClientRect(), part = lc.tourne ? (f.y - r.top) / r.height : (f.x - r.left) / r.width;
+    if(lc.z === 1 && part > 0.7) return lcAller(lc.i + 1, true);
+    if(lc.z === 1 && part < 0.3) return lcAller(lc.i - 1, true);
+    if(lc.i >= lc.pl.length) return;
+    /* Au centre, un appui attend un quart de seconde : c'est peut-être le premier de
+       deux. Sur les côtés, rien n'attend, et deux appuis tournent deux pages. */
+    if(tape && Date.now() - tape < 300 && Math.hypot(f.x - tx, f.y - ty) < 40){
+      oublierTape();
+      if(lc.z > 1) return lcZoomer(1, 0, 0);
+      const x = f.x - r.left - r.width / 2, y = f.y - r.top - r.height / 2;
+      return lcZoomer(2.2, -x * 1.2, -y * 1.2);
+    }
+    tape = Date.now(); tx = f.x; ty = f.y;
+    const l = lc; clearTimeout(l.touche);
+    l.touche = setTimeout(()=>{ tape = 0; if(l !== lc) return; l.barres = !l.barres; lcBarres(); }, 260);
+  };
+  s.addEventListener('pointerup', lever);
+  s.addEventListener('pointercancel', lever);
+}
+addEventListener('resize', ()=>{ if(view === 'lecteur' && lc && lc.phase === 'pret'){ lc.z = 1; lc.x = lc.y = 0; lcPoser(); } });
+document.addEventListener('keydown', e=>{
+  if(view !== 'lecteur' || !lc || e.target.closest('input')) return;
+  if(e.key === 'ArrowRight') lcAller(lc.i + 1, true);
+  if(e.key === 'ArrowLeft') lcAller(lc.i - 1, true);
+});
+
+/* ============================ 6. Lu sur un autre appareil ============================
+
+   On propose, on ne saute jamais : la planche ne bouge pas sous le doigt. */
+function lcAilleurs(){
+  const l = lc, el = document.getElementById('lctailleurs'), c = l && scChapitre(l.id), v = c && c.lecture;
+  if(!el || !l || l.phase !== 'pret') return;
+  if(c) l.c = c;
+  if(!v || v.lu || v.maj <= l.connu || mgMiennes.has(l.id + ':' + v.maj)) return;
+  l.connu = v.maj;
+  const i = v.cle ? lcRang(l, v.cle) : v.planche;
+  if(i < 0 || i === l.i || i >= l.pl.length) return;
+  el.hidden = false;
+  el.innerHTML = '<button onclick="lcSauter('+i+')">Aller à la planche '+(i+1)+'<span>Lue sur un autre appareil</span></button>'+
+    '<button class="iconbtn" aria-label="Rester ici" onclick="lcSauter(-1)">'+SC_CROIX+'</button>';
+}
+function lcSauter(i){ document.getElementById('lctailleurs').hidden = true; if(i >= 0) lcAller(i); }
+/* Ce que la base a gardé de nos envois. Si ce n'est pas la nôtre, c'est qu'un autre
+   appareil a lu plus récemment. */
+function lcRetenues(lignes, partis){
+  const x = lc && lignes.find(x=> x.id === lc.id);
+  if(!x) return;
+  const p = JSON.parse(partis[x.id]);
+  if(!p.maj || (x.planche === p.planche && (x.cle || null) === (p.cle || null))) lc.connu = Math.max(lc.connu, x.maj);
+  lcAilleurs();
+}

@@ -99,7 +99,7 @@ export class Monde {
         if (!plat.length || new Set(plat).size !== plat.length || plat.some((k) => !la.has(k))) return { refus: "ordre" };
         const ote = c.planches.filter((p: A) => !plat.includes(p.c)).map((p: A) => ({ c: p.c, o: p.o }));
         c.planches = a.p_ordre.flatMap((g: string[]) => g.map((k, i) => { const { g: _, ...p } = la.get(k) as A; return i ? { ...p, g: true } : p; }));
-        c.nb = a.p_ordre.length; c.rebut = c.rebut.concat(ote);
+        c.nb = a.p_ordre.length; c.maj = Date.now(); c.rebut = c.rebut.concat(ote);
         return { ok: true, retirees: ote.length };
       }
       case "scans_a_supprimer": {
@@ -121,9 +121,28 @@ export class Monde {
       case "scans_inventaire": return this.chapitres.map((c) => ({ id: c.id, octets: c.octets, cles: cles(c) }));
       case "scans_noter_controle": Object.assign(this.garde, { ecart: Math.max(0, a.p_ecart), fichiers: a.p_fichiers, verifie: "2026" }); return null;
       case "scans_etat": return { pris: pris(), ...this.garde, jour: this.jour.planches ? this.jour : null,
-        chapitres: this.chapitres.filter((c) => c.compte === a.p_compte).map((c) => ({ id: c.id, type: c.fiche_type, fiche: c.fiche_id, numero: c.numero, nb: c.nb, octets: c.octets, etat: c.etat })) };
+        chapitres: this.chapitres.filter((c) => c.compte === a.p_compte).map((c) => ({ id: c.id, type: c.fiche_type, fiche: c.fiche_id, numero: c.numero, nb: c.nb, octets: c.octets, etat: c.etat, maj: c.maj || 0, lecture: c.lecture || null })) };
     }
     throw new Error("fonction SQL inconnue du miroir : " + nom);
+  }
+
+  // La 023, telle que l'app l'appelle : elle seule passe par la base sans la
+  // fonction Edge. Le vrai SQL a ses propres tests (`tests/023_…`).
+  // deno-lint-ignore no-explicit-any
+  noter(jeton: string, l: any[]): [number, unknown] {
+    const uid = JETONS[jeton];
+    if (!uid) return [401, { message: "JWT" }];
+    if (!this.autorises.includes(uid)) return [403, { code: "42501", message: "compte non autorisé" }];
+    const r = [];
+    for (const x of l) {
+      const c = this.chapitres.find((c) => c.id === x.id && c.compte === uid);
+      if (!c) continue;
+      const v = c.lecture = c.lecture || { planche: 0, cle: null, maj: 0, lu: false, lu_maj: 0 };
+      if (x.maj > v.maj) Object.assign(v, { planche: x.planche, cle: x.cle, maj: x.maj });
+      if (x.lu_maj > v.lu_maj) Object.assign(v, { lu: x.lu, lu_maj: x.lu_maj });
+      r.push({ id: c.id, ...v });
+    }
+    return [200, r];
   }
 
   // --- Backblaze ---
