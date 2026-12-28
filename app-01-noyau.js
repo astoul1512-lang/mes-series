@@ -779,6 +779,40 @@ const sbBase    = ()=> String(db.sync.url).replace(/\/+$/,'');
    réseau lent. À redescendre à 20 s une fois le payload allégé (F5). */
 const SB_TIMEOUT = 45000;
 
+/* SPEC-13 lot C2a (28/12/2026) — ET UNE RÉPONSE QUI SE TAIT EN CHEMIN ?
+   Les 45 s s'arrêtent au DÉBUT de la réponse. Un serveur qui commençait à répondre
+   puis se taisait n'était donc jamais coupé : reproduit, l'envoi des lectures restait
+   bloqué tant que l'app était ouverte, et la synchro avec lui.
+
+   Pas de délai sur la réponse ENTIÈRE : la bibliothèque passe par ici, et un réseau
+   lent mais sain serait coupé alors qu'il aboutit. On compte le SILENCE : 30 s sans un
+   seul octet. Chaque morceau reçu remet le compteur à zéro. */
+const SB_SILENCE = 30000;
+async function sbLire(r, ctrl){
+  if(!r.body || !r.body.getReader) return r.text();
+  const flux = r.body.getReader(), dec = new TextDecoder(), morceaux = [];
+  let minuteur, arme;
+  const armer = ()=>{ clearTimeout(minuteur); arme = Date.now(); minuteur = setTimeout(expirer, SB_SILENCE); };
+  /* iOS fige l'app en arrière-plan : au réveil le minuteur est échu, sans que le
+     réseau y soit pour rien. On lui laisse alors un délai entier. */
+  const expirer = ()=>{ if(Date.now() - arme > SB_SILENCE + 5000) armer(); else ctrl.abort(); };
+  armer();
+  try{
+    for(;;){
+      const m = await flux.read();
+      if(m.done) break;
+      morceaux.push(dec.decode(m.value, { stream:true })); armer();
+    }
+  }finally{ clearTimeout(minuteur); }
+  return morceaux.join('') + dec.decode();
+}
+/* `AbortError` ne dit rien à personne : on nomme la cause ici, une fois, pour que
+   l'écran n'ait pas à la deviner. */
+function sbErreur(e){
+  if(!e || e.name !== 'AbortError') return e;
+  const err = new Error('DELAI'); err.delai = true; return err;
+}
+
 async function sbFetch(path, opt, retry){
   opt = opt || {};
   const h = Object.assign({ apikey: db.sync.key, 'Content-Type':'application/json' }, opt.headers||{});
@@ -789,19 +823,14 @@ async function sbFetch(path, opt, retry){
   try{
     r = await fetch(sbBase()+path, Object.assign({}, opt, {headers:h, signal:ctrl.signal}));
   }catch(e){
-    /* `AbortError` ne dit rien à personne : on nomme la cause ici, une fois,
-       pour que l'écran n'ait pas à la deviner. */
-    if(e && e.name === 'AbortError'){
-      const err = new Error('DELAI'); err.delai = true; throw err;
-    }
-    throw e;
+    throw sbErreur(e);
   }finally{
     clearTimeout(minuteur);
   }
   if(r.status === 401 && signedIn() && !retry){
     if(await sbRefresh()) return sbFetch(path, opt, true);
   }
-  const txt = await r.text();
+  let txt; try{ txt = await sbLire(r, ctrl); }catch(e){ throw sbErreur(e); }
   let body = null; try{ body = txt ? JSON.parse(txt) : null; }catch(e){ body = txt; }
   if(!r.ok){
     const msg = (body && (body.msg || body.message || body.error_description || body.error)) || ('erreur '+r.status);
