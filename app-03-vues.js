@@ -30,7 +30,7 @@
    Étage 1 :
        preview · show · movie · settings · abos · moi · rangee · centre
    Étage 2 :
-       acteur · account · biblio · notifs · gouts · plates · banc
+       acteur · account · biblio · notifs · gouts · plates · banc · decoupe
    Étage 3 :
        clochettes
 
@@ -116,6 +116,8 @@
             clochettes    → from | notifs
             gouts, plates → from | settings
             banc          → from | settings   (écran caché, SPEC-09 lot 0)
+            decoupe       → from | settings   (écran caché, SPEC-13 lot A ; ses
+                            deux surcouches passent par la feuille modale)
         Tout le reste rend `null` : la flèche ne s'affiche pas, et `goBack()`
         ne fait rien. `from` N'EST PAS sérialisé dans l'adresse — ce n'est pas
         l'identité d'un écran, et deux adresses ne doivent pas désigner le même.
@@ -318,6 +320,8 @@ function corpsDeVueBrut(){
      que par les Réglages, section « Développeur », elle-même déverrouillée par
      sept appuis sur le pied de page. */
   if(view==='banc')     return viewBancIA();
+  /* SPEC-13 lot A — l'essai de la découpe des mangas (app-17), même porte. */
+  if(view==='decoupe')  return viewDecoupe();
   /* Lot C — les quatre écrans du parcours d'inscription. Ils vivent dans
      app-13 et ne s'atteignent que par `finirAvatar`, ou par la reprise d'une
      inscription abandonnée (`reprendreInscription`, appelée par `boot`). */
@@ -471,7 +475,7 @@ function render(){
   /* Porte d'entrée, mot de passe et choix de l'avatar occupent tout l'écran :
      la barre du bas n'a rien à y faire, il n'y a qu'une chose à faire. */
   document.body.classList.toggle('accueil',
-    view === 'bienvenue' || view === 'motdepasse' || view === 'avatar' || (view === 'account' && !signedIn())
+    view === 'bienvenue' || view === 'motdepasse' || view === 'avatar' || view === 'decoupe' || (view === 'account' && !signedIn())
     /* D3 — `from === 'compte'` n'existe plus : ces deux écrans ne font plus
        partie de l'inscription. La condition est retirée plutôt que laissée à
        tourner à vide. */
@@ -588,7 +592,7 @@ function renderNav(){
   const TAB_DIRECT = { discover:'discover', search:'search', follow:'follow', profile:'profile',
     rangee:'discover',
     account:'profile', abos:'profile', biblio:'profile', moi:'profile',
-    notifs:'profile', clochettes:'profile',
+    notifs:'profile', clochettes:'profile', decoupe:'profile',
     /* C6 — REVUE DU 07/08 : Réglages, Mes goûts et Mes plateformes vivent sous
        Mon profil. Absents de la table, un aperçu ouvert depuis Mes goûts
        tombait dans le repli aveugle et allumait Découvrir (reproduit). */

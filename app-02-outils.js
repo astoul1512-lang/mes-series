@@ -771,6 +771,10 @@ const ROUTES = {
      le pied des Réglages). Une adresse partageable en ferait une porte que
      n'importe quel lien ouvrirait. */
   banc:       { seg:'banc-ia',       partageable:false },
+  /* SPEC-13 lot A — l'essai de la découpe : écran d'atelier, même porte et même
+     raison que `banc`. Son fichier vit en mémoire, une adresse n'y mènerait
+     qu'à un écran vide. */
+  decoupe:    { seg:'decoupe',       partageable:false },
   biblio:     { seg:'bibliotheque',  partageable:false },
   account:    { seg:'compte',        partageable:false },
   avatar:     { seg:'avatar',        partageable:false },
@@ -923,7 +927,7 @@ let ui = { profTab:'series', editServer:false, searchQ:'', searchRes:null, searc
               versé dans `disc` à sa fermeture, remis à null ensuite. */
            discBrouillon:null };
 
-const DEPTH = { bienvenue:0, motdepasse:0, avatar:0, discover:0, search:0, sorties:0, follow:0, profile:0, preview:1, show:1, movie:1, settings:1, abos:1, moi:1, rangee:1, acteur:2, account:2, biblio:2, notifs:2, gouts:2, plates:2, clochettes:3, centre:1, banc:2 };
+const DEPTH = { bienvenue:0, motdepasse:0, avatar:0, discover:0, search:0, sorties:0, follow:0, profile:0, preview:1, show:1, movie:1, settings:1, abos:1, moi:1, rangee:1, acteur:2, account:2, biblio:2, notifs:2, gouts:2, plates:2, clochettes:3, centre:1, banc:2, decoupe:2 };
 let navDir = 'none';
 /* Position de défilement mémorisée pour les écrans qui sont des listes.
    Quitter une liste puis y revenir doit rendre la page là où on l'avait laissée ;
@@ -1378,6 +1382,7 @@ function currentBack(){
   /* SPEC-09 lot 0 — le banc ne s'ouvre que depuis les Réglages ; le défaut ne
      sert donc qu'au cas où l'adresse est tapée à la main. */
   if(view==='banc') return params.from || 'settings';
+  if(view==='decoupe') return params.from || 'settings';
   return null;
 }
 function goBack(){
