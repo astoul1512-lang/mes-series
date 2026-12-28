@@ -62,7 +62,9 @@ async function ouvrir(nav, m, jeton, uid, journal, opts){
     /* `avant` peut répondre à la place du serveur, `apres` retarde sa réponse. */
     const autre = t.avant && await t.avant(vers, q);
     if(autre) return r.fulfill(Object.assign({ headers:cors }, autre)).catch(()=>{});
-    const x = await fetch(m.u + vers, { method:'POST', headers:{ Authorization:q.headers().authorization }, body:q.postData() }), corps = await x.text();
+    const x = await fetch(m.u + vers, { method:'POST', headers:{ Authorization:q.headers().authorization }, body:q.postData() }).catch(()=> null);
+    if(!x) return r.abort().catch(()=>{});      // parcours fini, son faux serveur est arrêté : un dernier envoi ne fait pas tomber les autres
+    const corps = await x.text();
     if(t.apres) await t.apres(vers, q);
     return r.fulfill({ status:x.status, headers:Object.assign({ 'content-type':'application/json' }, cors), body:corps }).catch(()=>{});
   });
@@ -71,7 +73,8 @@ async function ouvrir(nav, m, jeton, uid, journal, opts){
     if(t.coupe || (t.b2coupe !== null && t.b2 >= t.b2coupe)) return r.abort();
     const rang = ++t.b2;
     if(t.lent && rang > 1) await new Promise(f=> setTimeout(f, t.lent));
-    const x = await fetch(m.u + '/b2?u=' + encodeURIComponent(q.url()));
+    const x = await fetch(m.u + '/b2?u=' + encodeURIComponent(q.url())).catch(()=> null);
+    if(!x) return r.abort().catch(()=>{});
     return r.fulfill({ status:x.status, headers:Object.assign({ 'content-type':'image/webp' }, cors), body:Buffer.from(await x.arrayBuffer()) }).catch(()=>{});
   });
   t.entrer = async connu=>{
