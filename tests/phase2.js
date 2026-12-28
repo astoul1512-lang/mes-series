@@ -40,6 +40,10 @@ async function decor(page){
       return { results: [], total_pages: 1 };
     };
     db.auth = { token:'t', uid:'u1', email:'a@b.c' }; db.proprio = 'u1';
+    /* SPEC-13 lot C1 — Mon profil demande une fois au serveur si ce compte a les
+       mangas. Ce décor n'intercepte pas le réseau : le VRAI serveur refuserait ce faux
+       jeton, l'app se déconnecterait, et le test mesurerait l'écran de connexion. */
+    localStorage.setItem('ms.scans.vu', JSON.stringify(['u1', Date.now()]));
     const jour = n => new Date(Date.now()-n*86400000).toISOString().slice(0,10);
     const eps = n => Array.from({length:n},(_,k)=>({e:k+1,n:'E'+(k+1),d:jour(400-k),r:42}));
     db.shows = {

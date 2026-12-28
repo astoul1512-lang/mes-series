@@ -414,7 +414,9 @@ async function relevesServeur(nav, m, j){
 
 (async ()=>{
   if(CAPTURES) fs.mkdirSync(CAPTURES, { recursive:true });
-  const nav = await chromium.launch(), port = 20000 + process.pid % 20000, l = [autre, trouver, gestes, fins, reprise, limites, sortie, releves, relevesServeur];
+  const nav = await chromium.launch(), port = 41000 + process.pid % 800 * 10, l = [autre, trouver, gestes, fins, reprise, limites, sortie, releves, relevesServeur];
+  /* Une plage à part : les ports de spec13-chapitres.js, lancé en même temps, se
+     chevauchaient avec ceux-ci. */
   await dessiner(nav);
   let soucis = 0;
   await Promise.all(l.map(async (f, i)=>{
