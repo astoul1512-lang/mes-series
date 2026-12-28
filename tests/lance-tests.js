@@ -91,7 +91,7 @@ const FICHIERS = [
   'app-05-plateformes.js','app-06-serie.js','app-07-partage.js',
   'app-08-reglages.js','app-09-notifications.js','app-10-sorties.js','app-11-gouts.js',
   'app-12-recherche.js','app-13-inscription.js','app-14-ia.js','app-15-filtres.js','app-16-duel-plus.js',
-  'app-17-scans.js'
+  'app-17-scans.js','app-18-chapitres.js'
 ];
 
 /* ---------------------------------------------------------------------------
@@ -243,7 +243,12 @@ const ETAT_PARTAGE = {
      `jouerDuelJour`, et selon le même protocole qu'`ouvrirDuel` : `oublierDuel()`
      d'abord (qui règle le vote en vol et tue le minuteur), puis la session de
      taille un. Le §0.3 interdit un second moteur, pas une seconde porte. */
-  duel: ['app-11-gouts.js','app-16-duel-plus.js']
+  duel: ['app-11-gouts.js','app-16-duel-plus.js'],
+  /* SPEC-13 lot B — l'écran de découpe. app-18 y pose un chapitre enregistré pour
+     le corriger, et le vide au changement de compte. Le jeton se prend TOUJOURS
+     avec l'état : c'est lui qui fait taire une lecture de PDF encore en vol. */
+  scan: ['app-17-scans.js','app-18-chapitres.js'],
+  scanJeton: ['app-17-scans.js','app-18-chapitres.js']
 };
 
 function ecrituresEtat(fichiers, lire){
@@ -1069,7 +1074,9 @@ function collisionsCss(src){
        que le contrôle 11 vient de confronter au disque et à `index.html`. */
     const sw = fs.readFileSync(chemin.join(racine, 'sw.js'), 'utf8');
     const b = /const\s+SHELL\s*=\s*\[([\s\S]*?)\];/.exec(sw);
-    const publie = new Set(['index.html', 'sw.js', '_config.yml']);
+    /* `encodeur` : l'encodeur WebP, servi mais hors du SHELL exprès — il n'est
+       chargé qu'à l'ajout d'un chapitre (SPEC-13 lot B). */
+    const publie = new Set(['index.html', 'sw.js', '_config.yml', 'encodeur']);
     if(b) (b[1].match(/'\.\/([^']*)'/g) || []).forEach(x => {
       const f = x.slice(3, -1);
       if(f) publie.add(f);

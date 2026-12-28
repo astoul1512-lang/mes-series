@@ -23,7 +23,7 @@ export function egal(a: unknown, b: unknown, msg = ""): void {
 
 // deno-lint-ignore no-explicit-any
 type A = any;
-type Objet = { cle: string; v: string; taille: number };
+type Objet = { cle: string; v: string; taille: number; corps?: Uint8Array };
 export type Panne = { coupe?: boolean; panneEffacer?: boolean; panneB2?: boolean; tailleLibre?: boolean; sansTable?: boolean; panneCompte?: boolean };
 
 export class Monde {
@@ -134,9 +134,9 @@ export class Monde {
       const requete: Record<string, string> = {}; q.forEach((v, k) => { if (k !== "X-Amz-Signature") requete[k] = v; });
       const s = await signature({ cle: SECRET, region: "eu-central-003", quand: q.get("X-Amz-Date")!, methode: met, chemin: url.pathname, requete, entetes, empreinte: "UNSIGNED-PAYLOAD" });
       if (s !== q.get("X-Amz-Signature")) return xml("SignatureDoesNotMatch", 403);
-      if (met === "PUT") { this.objets.push({ cle, v: "v" + this.n++, taille: corps.length }); return new Response(""); }
+      if (met === "PUT") { this.objets.push({ cle, v: "v" + this.n++, taille: corps.length, corps }); return new Response(""); }
       const o = this.objets.findLast((x) => x.cle === cle);
-      return o ? new Response(new Uint8Array(o.taille)) : xml("NoSuchKey", 404);
+      return o ? new Response((o.corps || new Uint8Array(o.taille)) as BodyInit) : xml("NoSuchKey", 404);
     }
     if (!h.get("Authorization")?.startsWith("AWS4-HMAC-SHA256")) return xml("AccessDenied", 403);
     if (q.has("versions")) {

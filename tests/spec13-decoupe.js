@@ -26,7 +26,8 @@ async function ouvrir(nav){
   page.on('pageerror', e=> page.erreurs.push(e.message));
   await page.goto(BASE + '/index.html', { waitUntil:'networkidle' });
   await page.evaluate(installerFabrique);
-  await page.evaluate(()=>{ window.sbFetch = async ()=> []; db.auth = { token:'x', uid:'moi' }; });
+  await page.evaluate(()=>{ window.sbFetch = async ()=> []; db.auth = { token:'x', uid:'moi' };
+    localStorage.setItem('ms.scans.v1', 'moi'); });
   return page;
 }
 
@@ -207,8 +208,10 @@ async function ecran(nav, mode){
   await page.evaluate(()=>{ go('decoupe', { from:'settings' }); }); await pause(600);
   egal(await n(), 9, 'revenir retrouve les corrections');
 
-  await page.locator('.scnvalider .btn').click(); await pause(200);
-  ok(/Découpe validée : 9 planches/.test(await page.evaluate(()=> document.body.innerText)), 'Valider répond');
+  await page.locator('.scnvalider .btn').click(); await pause(400);
+  ok(/De quelle série/.test(await texte('#sheetin')) && /Chapitre 7 · 9 planches/.test(await texte('#sheetin')), 'Valider demande la série');
+  await retour();
+  egal([await vue(), await n()], ['decoupe', 9], 'le retour ferme la question, la découpe est intacte');
 
   console.log('   — un chapitre incomplet, un nom hostile');
   await choisir(page, '<img src=x onerror=window.pirate=1> Chapitre 3.pdf', async ()=>{

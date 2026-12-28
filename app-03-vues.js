@@ -30,9 +30,9 @@
    Étage 1 :
        preview · show · movie · settings · abos · moi · rangee · centre
    Étage 2 :
-       acteur · account · biblio · notifs · gouts · plates · banc · decoupe
+       acteur · account · biblio · notifs · gouts · plates · banc · chapitres
    Étage 3 :
-       clochettes
+       clochettes · decoupe
 
    `VUES_SANS_COMPTE` (déclaré plus bas) est une liste À PART, qui ne suit pas
    les étages : bienvenue, account, motdepasse, avatar. C'est la seule porte
@@ -116,8 +116,9 @@
             clochettes    → from | notifs
             gouts, plates → from | settings
             banc          → from | settings   (écran caché, SPEC-09 lot 0)
-            decoupe       → from | settings   (écran caché, SPEC-13 lot A ; ses
-                            deux surcouches passent par la feuille modale)
+            chapitres     → from | settings   (réservé aux comptes inscrits, SPEC-13)
+            decoupe       → from | chapitres  (même accès ; toutes ses surcouches
+                            passent par la feuille modale)
         Tout le reste rend `null` : la flèche ne s'affiche pas, et `goBack()`
         ne fait rien. `from` N'EST PAS sérialisé dans l'adresse — ce n'est pas
         l'identité d'un écran, et deux adresses ne doivent pas désigner le même.
@@ -320,7 +321,9 @@ function corpsDeVueBrut(){
      que par les Réglages, section « Développeur », elle-même déverrouillée par
      sept appuis sur le pied de page. */
   if(view==='banc')     return viewBancIA();
-  /* SPEC-13 lot A — l'essai de la découpe des mangas (app-17), même porte. */
+  /* SPEC-13 — les chapitres (app-18) et leur découpe (app-17) : même porte, et
+     pour les seuls comptes inscrits. Les autres y trouveraient les Réglages. */
+  if(view==='chapitres') return viewChapitres();
   if(view==='decoupe')  return viewDecoupe();
   /* Lot C — les quatre écrans du parcours d'inscription. Ils vivent dans
      app-13 et ne s'atteignent que par `finirAvatar`, ou par la reprise d'une
@@ -592,7 +595,7 @@ function renderNav(){
   const TAB_DIRECT = { discover:'discover', search:'search', follow:'follow', profile:'profile',
     rangee:'discover',
     account:'profile', abos:'profile', biblio:'profile', moi:'profile',
-    notifs:'profile', clochettes:'profile', decoupe:'profile',
+    notifs:'profile', clochettes:'profile', chapitres:'profile', decoupe:'profile',
     /* C6 — REVUE DU 07/08 : Réglages, Mes goûts et Mes plateformes vivent sous
        Mon profil. Absents de la table, un aperçu ouvert depuis Mes goûts
        tombait dans le repli aveugle et allumait Découvrir (reproduit). */
