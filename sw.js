@@ -35,7 +35,8 @@ const SHELL = ['./', './index.html', './app.css', './manifest.json',
                './app-13-inscription.js',
                './app-14-ia.js',
                './app-15-filtres.js',
-               './app-16-duel-plus.js'];
+               './app-16-duel-plus.js',
+               './app-17-scans.js'];
 
 self.addEventListener('install', e => {
   e.waitUntil(

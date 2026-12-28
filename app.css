@@ -3238,3 +3238,66 @@ body.rphnette .rphrase{background:#15171e}
        l'information. Le cadre reste un cadre vide, il dit encore « ça charge ». */
     .nvsq::after{animation:none;opacity:0}
   }
+
+  /* ============ LA DÉCOUPE DES SCANS — SPEC-13 lot A (28/12/2026) ============
+     Un écran plein, sans barre du bas. La barre d'actions est COLLÉE et non
+     fixe : `.app` se transforme pendant le geste de retour, et un élément fixe
+     dans un parent transformé se détache de l'écran. */
+  .scnecran{display:flex;flex-direction:column;min-height:100vh;margin-bottom:-24px}
+  @supports (min-height:100dvh){ .scnecran{min-height:100dvh} }
+  .scnchoix{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;
+    width:100%;height:220px;border:2px dashed #4a5470;border-radius:18px;background:rgba(61,139,255,.06)}
+  .scnchoix b{font-size:18px}
+  .scnchoix span{color:var(--muted);font-size:14px}
+  .scnattente{display:flex;flex-direction:column;gap:4px;align-items:center;padding-top:80px;text-align:center;overflow-wrap:anywhere}
+  .scnattente b{font-size:18px;font-variant-numeric:tabular-nums}
+  .scnnom{display:flex;align-items:center;gap:12px;padding:12px 16px 0}
+  .scnnom > div{flex:1;min-width:0}
+  .scnnom b,.scnnom span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .scnnum{background:var(--surface2);border-radius:10px;padding:0 13px;min-height:44px;font-weight:700;flex:none}
+  .scnbilan{display:flex;align-items:center;justify-content:space-between;margin:16px 16px 0;padding:16px;
+    background:var(--surface);border:1px solid var(--line);border-radius:14px}
+  .scnbilan b{display:block;font-size:34px;font-weight:800;line-height:1;letter-spacing:-1px}
+  .scnbilan span{display:block;margin-top:4px;color:var(--muted);font-size:13px}
+  .scnbilan svg{width:34px;height:20px;color:#7fb0ff}
+  .scnfin{text-align:right}
+  .scnfin b{color:#7fb0ff}
+  .scnmot{margin:12px 16px 0;padding:12px 14px;border-radius:12px;border:1px solid rgba(255,184,77,.35);
+    background:rgba(255,184,77,.08);font-size:13.5px}
+  .scnmot b,.scnmot span{display:block}
+  .scnmot span{margin-top:3px;color:#d9dce4}
+  .scnrefus{border-color:rgba(255,120,120,.45);background:rgba(255,120,120,.09)}
+  .scntitre{font-size:14.5px;font-weight:800;letter-spacing:-.25px;margin:24px 16px 2px}
+  .scnsous{margin:0;padding:0 16px 12px;font-size:13.5px;color:var(--muted)}
+  .scnrail{display:flex;gap:10px;overflow-x:auto;padding:0 16px 4px;scrollbar-width:none}
+  .scnrail::-webkit-scrollbar{display:none}
+  .scncoupe{flex:none;width:226px;padding:10px;background:var(--surface);border:1px solid var(--line);border-radius:14px}
+  .scnmoitie{height:74px;border-radius:0 0 6px 6px;background:#fff top/100% auto no-repeat}
+  .scnhaut{border-radius:6px 6px 0 0;background-position:bottom}
+  .scntrait{display:flex;align-items:center;gap:6px;height:22px;color:#7fb0ff}
+  .scntrait svg{width:16px;height:16px;flex:none}
+  .scntrait i{flex:1;border-top:2px dashed #5b7bb8}
+  .scnduo{display:flex;gap:8px;margin-top:10px}
+  .scnduo .btn{flex:1;min-height:44px;padding:0 6px;font-size:13.5px}
+  .scngrille{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px 8px;padding:0 16px 16px}
+  .scngrille:empty{padding:0}
+  .scnvig{display:block;font-size:13px;font-weight:700;text-align:center;color:#c3c9d6}
+  .scnvig img{width:100%;height:88px;object-fit:cover;background:#000;border-radius:5px}
+  .scnvig img.large{object-fit:contain}
+  .scnvig span{display:block;margin-top:3px}
+  .scnvig.on{color:#7fb0ff}
+  .scnvig.on img{outline:3px solid #5b9bff;outline-offset:1px}
+  .scnbas{position:sticky;bottom:0;z-index:20;margin-top:auto;background:#0a0b11}
+  .scnactions{display:flex;align-items:center;gap:8px;padding:10px 16px;background:var(--surface2)}
+  .scnactions .btn{flex:1 1 auto;min-height:46px;padding:0 6px;font-size:14px;background:#2a2f3e}
+  .scnactions .btn:disabled{opacity:.4}
+  .scnactions span{flex:1;font-size:14px}
+  .scnactions span + .btn{flex:none;padding:0 16px}
+  .scnactions .scnrouge{color:#ff9d9d}
+  .scnvalider{padding:12px 16px calc(14px + var(--safe-b));border-top:1px solid var(--line);text-align:center}
+  .scnvalider .btn{min-height:46px}
+  .scnvalider .btn:disabled{opacity:.45}
+  .scnlien{color:#7fb0ff;min-height:44px;font-weight:650}
+  .scngrand{width:100%;height:auto;border-radius:8px}
+  .scnchamp{width:100%;height:48px;margin:10px 0 14px;padding:0 14px;font-size:17px;border-radius:11px;
+    background:var(--surface2);border:1px solid var(--line);outline:none}
