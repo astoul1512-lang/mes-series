@@ -16,6 +16,11 @@ export const REGION = "eu-central-003";
 export type Coffre = { id: string; cle: string; bucket: string };
 type Champs = Record<string, string>;
 
+// Le texte d'une balise XML, toutes ses occurrences. Les réponses de l'API S3 sont
+// plates : un analyseur complet serait une dépendance pour rien.
+export const balises = (xml: string, nom: string) =>
+  [...xml.matchAll(new RegExp(`<${nom}>([^<]*)</${nom}>`, "g"))].map((m) => m[1]);
+
 const enc = new TextEncoder();
 const hex = (b: ArrayBuffer) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
 const octets = (t: string | Uint8Array): Uint8Array<ArrayBuffer> =>

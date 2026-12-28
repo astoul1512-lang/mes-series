@@ -1,17 +1,20 @@
 // Lecteur manga — qui a le droit d'appeler, et quoi (SPEC-13 lot B, 28/12/2026).
 //
-// VERSION PREUVE : une seule action, `preuve`. Les envois et les lectures
-// viendront quand elle sera verte.
+// VERSION COMPLÈTE : les chapitres sont dans `chapitres.ts`, la preuve de la clé
+// dans `preuve.ts`.
 //
 // TROIS PORTES, DANS CET ORDRE : l'origine (comme `tmdb`), le jeton — c'est le
 // serveur d'authentification qui dit qui appelle, jamais la requête —, puis la
 // liste `scans_autorises` de la 021. Un compte hors liste reçoit 403 et rien
-// n'est demandé à Backblaze.
+// n'est demandé à Backblaze. Le planificateur, lui, entre par `x-cron-secret` :
+// absent de la liste CORS, un navigateur ne peut pas l'envoyer.
 //
 // Même découpage que `tmdb` : `index.ts` ouvre le port, ceci se teste sans.
 
 import { prouver } from "./preuve.ts";
-import type { Coffre } from "./s3.ts";
+import { sha256 } from "./s3.ts";
+import { ErreurCoffre, ouvrirCoffre } from "./coffre.ts";
+import { agir, controler } from "./chapitres.ts";
 
 export const ORIGINES: string[] = [
   "https://astoul1512-lang.github.io",
@@ -55,7 +58,16 @@ async function compteAutorise(req: Request): Promise<{ uid: string } | { refus: 
   return { uid };
 }
 
-const SECRETS = ["B2_KEY_ID", "B2_APPLICATION_KEY", "B2_BUCKET"];
+// Comparés par leurs empreintes : la durée de la comparaison ne dit rien du secret.
+async function secretBon(presente: string): Promise<boolean> {
+  const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
+  const r = await fetch(`${Deno.env.get("SUPABASE_URL")}/rest/v1/cron_secrets?select=valeur&nom=eq.scans`, {
+    headers: { Authorization: `Bearer ${service}`, apikey: service }, signal: AbortSignal.timeout(10000),
+  });
+  if (!r.ok) return false;
+  const v = (await r.json())?.[0]?.valeur;
+  return typeof v === "string" && v.length > 20 && await sha256(v) === await sha256(presente);
+}
 
 export async function servir(req: Request): Promise<Response> {
   const origine = req.headers.get("Origin");
@@ -68,24 +80,31 @@ export async function servir(req: Request): Promise<Response> {
   if (req.method !== "POST") return dire({ erreur: "methode" }, 405);
 
   try {
-    const qui = await compteAutorise(req);
-    if ("refus" in qui) return dire({ erreur: qui.erreur }, qui.refus);
+    const secret = req.headers.get("x-cron-secret");
+    let uid = "";
+    if (secret !== null) {
+      if (!await secretBon(secret)) return dire({ erreur: "réservé au planificateur" }, 401);
+    } else {
+      const qui = await compteAutorise(req);
+      if ("refus" in qui) return dire({ erreur: qui.erreur }, qui.refus);
+      uid = qui.uid;
+    }
 
     const corps = await req.json().catch(() => null);
-    if (corps?.action !== "preuve") return dire({ erreur: "action inconnue" }, 400);
+    const o = ouvrirCoffre();
+    if ("absents" in o) return dire({ erreur: "secrets absents", absents: o.absents }, 503);
 
-    // Un secret collé avec une espace ou un retour à la ligne donne un 403
-    // incompréhensible : on les retire. Le NOM d'un secret absent se dit, sa
-    // valeur jamais.
-    const [id, cle, bucket] = SECRETS.map((n) => (Deno.env.get(n) || "").trim());
-    const absents = SECRETS.filter((n) => !(Deno.env.get(n) || "").trim());
-    if (absents.length) return dire({ erreur: "secrets absents", absents }, 503);
-
-    const coffre: Coffre = { id, cle, bucket };
-    const etapes = await prouver(coffre);
-    return dire({ ok: etapes.length === 8 && etapes.every((e) => e.ok), etapes });
-  } catch {
-    // Le détail d'une exception peut contenir une adresse signée : on le tait.
-    return dire({ erreur: "panne" }, 500);
+    // Le planificateur n'a qu'un seul droit, quoi que dise le corps.
+    if (!uid) return dire(...await controler(o.coffre));
+    if (corps?.action === "preuve") {
+      const etapes = await prouver(o.coffre);
+      return dire({ ok: etapes.length === 8 && etapes.every((e) => e.ok), etapes });
+    }
+    return dire(...await agir(o.coffre, uid, corps && typeof corps === "object" ? corps : {}));
+  } catch (e) {
+    // Backblaze en panne se dit, avec son code. Pour le reste, on se tait : le
+    // détail d'une exception peut contenir une adresse signée.
+    if (e instanceof ErreurCoffre) return dire({ erreur: "backblaze", statut: e.statut, code: e.code }, 502);
+    return dire({ erreur: (e as Error)?.name === "TimeoutError" ? "delai" : "panne" }, 502);
   }
 }

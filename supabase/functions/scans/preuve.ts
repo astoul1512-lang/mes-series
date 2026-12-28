@@ -1,6 +1,7 @@
 // Lecteur manga — la preuve de la clé (SPEC-13 lot B, 28/12/2026).
 //
-// RIEN D'AUTRE NE SE CONSTRUIT TANT QUE CECI N'EST PAS VERT. Trois choses ne se
+// VERTE LE 28/12/2026, ET GARDÉE : c'est elle qu'on rejoue après avoir changé de
+// clé ou de bucket, et c'est elle qui pose la règle CORS. Trois choses ne se
 // lisent dans aucune documentation de Backblaze et décident de la suite : la clé
 // sait-elle écrire, lire et effacer ; une adresse signée pour N octets refuse-t-
 // elle un fichier plus gros ; un effacement libère-t-il vraiment la place, ou ne
@@ -12,7 +13,8 @@
 // n'est écrit dans les journaux.
 
 import { createHash } from "node:crypto";
-import { adresseSignee, appelSigne, type Coffre, DELAI_MS } from "./s3.ts";
+import { adresseSignee, appelSigne, balises, type Coffre, DELAI_MS } from "./s3.ts";
+import { effacerVersions, ErreurCoffre, versions } from "./coffre.ts";
 
 export const ORIGINE_APP = "https://astoul1512-lang.github.io";
 const ORIGINE_TIERCE = "https://exemple.invalid";
@@ -20,8 +22,6 @@ const TYPE = "application/octet-stream";
 
 export type Etape = { etape: string; ok: boolean; statut?: number; code?: string };
 
-const balises = (xml: string, nom: string) =>
-  [...xml.matchAll(new RegExp(`<${nom}>([^<]*)</${nom}>`, "g"))].map((m) => m[1]);
 async function codeDe(r: Response): Promise<string | undefined> {
   const c = balises(await r.text(), "Code")[0] || "";
   return /^[A-Za-z]{1,60}$/.test(c) ? c : undefined;
@@ -33,19 +33,6 @@ export const REGLE_CORS = `<CORSConfiguration xmlns="http://s3.amazonaws.com/doc
   `<AllowedHeader>content-type</AllowedHeader><ExposeHeader>ETag</ExposeHeader><MaxAgeSeconds>3600</MaxAgeSeconds>` +
   `</CORSRule></CORSConfiguration>`;
 
-// Toutes les versions d'un dossier, marqueurs d'effacement compris : ce sont
-// elles qui occupent la place, pas ce que montre une liste ordinaire.
-async function versions(c: Coffre, prefixe: string) {
-  const r = await appelSigne(c, { methode: "GET", requete: { versions: "", prefix: prefixe } });
-  if (!r.ok) return { statut: r.status, code: await codeDe(r), liste: null };
-  const xml = await r.text();
-  const blocs = [...xml.matchAll(/<(Version|DeleteMarker)>([\s\S]*?)<\/\1>/g)].map((m) => m[2]);
-  return {
-    statut: r.status, code: undefined,
-    liste: blocs.map((b) => ({ objet: balises(b, "Key")[0] || "", version: balises(b, "VersionId")[0] || "" })),
-  };
-}
-
 export async function prouver(c: Coffre, attente = 1500): Promise<Etape[]> {
   const etapes: Etape[] = [];
   const noter = (etape: string, ok: boolean, statut?: number, code?: string) => {
@@ -55,6 +42,7 @@ export async function prouver(c: Coffre, attente = 1500): Promise<Etape[]> {
   // Une étape qui casse (réseau, délai) est un échec nommé, pas une fonction morte.
   const tenter = async (etape: string, f: () => Promise<boolean>) => {
     try { return await f(); } catch (e) {
+      if (e instanceof ErreurCoffre) return noter(etape, false, e.statut, e.code);
       return noter(etape, false, undefined, (e as Error).name === "TimeoutError" ? "Delai" : "Reseau");
     }
   };
@@ -91,19 +79,14 @@ export async function prouver(c: Coffre, attente = 1500): Promise<Etape[]> {
 
   // L'effacement tourne même si l'envoi a échoué : un envoi coupé a pu écrire.
   await tenter("effacement", async () => {
-    const v = await versions(c, dossier);
-    if (!v.liste) return noter("effacement", false, v.statut, v.code);
-    if (envoye && !v.liste.length) return noter("effacement", false, v.statut, "FichierIntrouvable");
-    for (const x of v.liste) {
-      const r = await appelSigne(c, { methode: "DELETE", objet: x.objet, requete: { versionId: x.version } });
-      if (!r.ok) return noter("effacement", false, r.status, await codeDe(r));
-      await r.body?.cancel();
-    }
+    const liste = await versions(c, dossier);
+    if (envoye && !liste.length) return noter("effacement", false, undefined, "FichierIntrouvable");
+    await effacerVersions(c, liste);
     return noter("effacement", true);
   });
   await tenter("plus_rien", async () => {
-    const v = await versions(c, dossier);
-    return noter("plus_rien", !!v.liste && !v.liste.length, v.statut, v.code || (v.liste?.length ? "IlResteDesVersions" : undefined));
+    const n = (await versions(c, dossier)).length;
+    return noter("plus_rien", !n, undefined, n ? "IlResteDesVersions" : undefined);
   });
 
   if (!envoye) return etapes; // La clé ne marche pas : inutile de toucher aux réglages.

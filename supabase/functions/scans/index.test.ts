@@ -1,4 +1,4 @@
-// Les tests de la fonction `scans` — SPEC-13 lot B (28/12/2026).
+// Les tests des portes et de la preuve de la clé — SPEC-13 lot B (28/12/2026).
 //
 //     deno test --allow-env supabase/functions/scans/index.test.ts
 //
@@ -57,7 +57,7 @@ async function jouer(m: Monde, o: { jeton?: string; origine?: string; action?: s
     }
     if (q.has("versions")) {
       const f = objets.filter((x) => x.cle.startsWith(q.get("prefix")!));
-      return new Response(f.map((x) => `<Version><Key>${x.cle}</Key><VersionId>${x.v}</VersionId></Version>`).join(""));
+      return new Response(f.map((x) => `<Version><Key>${x.cle}</Key><VersionId>${x.v}</VersionId><Size>${x.corps.length}</Size></Version>`).join(""));
     }
     if (met === "PUT") {
       const corps = init.body as Uint8Array;
@@ -66,10 +66,12 @@ async function jouer(m: Monde, o: { jeton?: string; origine?: string; action?: s
       objets.push({ cle, v: "v" + objets.length, corps });
       return new Response("");
     }
-    if (met === "DELETE") {
-      const i = objets.findIndex((x) => x.cle === cle && x.v === q.get("versionId"));
-      if (i >= 0 && !m.masque) objets.splice(i, 1);
-      return new Response(null, { status: 204 });
+    if (met === "POST" && q.has("delete")) {
+      for (const [, k, v] of String(init.body).matchAll(/<Key>([^<]*)<\/Key><VersionId>([^<]*)</g)) {
+        const i = objets.findIndex((x) => x.cle === k && x.v === v);
+        if (i >= 0 && !m.masque) objets.splice(i, 1);
+      }
+      return new Response("<DeleteResult/>");
     }
     const f = objets.find((x) => x.cle === cle)!;
     return new Response(m.abime ? new Uint8Array(1000) : new Uint8Array(f.corps));
@@ -144,7 +146,7 @@ Deno.test("les refus ne touchent jamais Backblaze", async () => {
   egal(await jouer({}, { jeton: "faux" }).then((r) => [r.statut, r.b2]), [401, 0], "jeton faux");
   egal(await jouer({}, { jeton: "" }).then((r) => [r.statut, r.b2]), [401, 0], "sans jeton");
   egal(await jouer({ listeCassee: true }).then((r) => [r.statut, r.b2]), [503, 0], "liste illisible");
-  egal(await jouer({}, { action: "lire" }).then((r) => [r.statut, r.b2]), [400, 0], "autre action");
+  egal(await jouer({}, { action: "inconnue" }).then((r) => [r.statut, r.b2]), [400, 0], "autre action");
   egal(await jouer({}, { origine: "https://voleur.example" }).then((r) => [r.statut, r.b2, r.acao]), [403, 0, null], "autre site");
   egal(await jouer({}, { methode: "OPTIONS", jeton: "" }).then((r) => [r.statut, r.b2, r.acao]), [200, 0, APP], "question préalable");
 });
