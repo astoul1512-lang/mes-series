@@ -52,6 +52,20 @@ begin
   perform public.scans_effaces(array[v_id]);
   if public.scans_chapitre(oui, v_id) is null then raise exception 'un chapitre prêt s''efface sans être marqué'; end if;
 
+  -- Supprimé, il garde sa place vingt minutes après la dernière adresse d'envoi,
+  -- mais plus son numéro.
+  declare v_x uuid := (public.scans_ouvrir(oui, 'tv', 1, 4, '[{"c":"w","o":1}]')->>'id')::uuid; v_y uuid;
+  begin
+    perform public.scans_a_supprimer(oui, v_x);
+    if public.scans_effaces(array[v_x]) <> 1 then raise exception 'place rendue pendant que les adresses marchent'; end if;
+    v_y := (public.scans_ouvrir(oui, 'tv', 1, 4, '[{"c":"v","o":1}]')->>'id')::uuid;
+    if v_y is null then raise exception 'numéro encore pris par un chapitre supprimé'; end if;
+    perform public.scans_a_supprimer(oui, v_y);
+    update public.scans_chapitres set signe = now() - interval '21 minutes' where id in (v_x, v_y);
+    if jsonb_array_length(public.scans_finissables()) < 2 then raise exception 'attente finie non vue'; end if;
+    if public.scans_effaces(array[v_x, v_y]) <> 0 then raise exception 'place jamais rendue'; end if;
+  end;
+
   -- Un envoi oublié sept jours est abandonné ; un chapitre prêt, jamais.
   update public.scans_chapitres set maj = now() - interval '8 days' where compte = oui;
   if jsonb_array_length(public.scans_restes()->'chapitres') < 1 then raise exception 'abandon non vu'; end if;
@@ -105,11 +119,13 @@ exception when insufficient_privilege then null;
 end $$;
 reset role;
 
--- Le compte part : ses lignes aussi. (Ses IMAGES, c'est `supprimer-compte`.)
+-- Le compte part : ses chapitres RESTENT, sans nom, et le contrôle les prend.
+-- En cascade, ils emporteraient la seule trace de leurs images.
 delete from auth.users where id = '00000000-0000-4000-8000-000000000001';
 do $$
 begin
-  if exists (select 1 from public.scans_chapitres where compte = '00000000-0000-4000-8000-000000000001') then
-    raise exception 'les chapitres survivent au compte'; end if;
+  if not exists (select 1 from public.scans_chapitres where compte is null) then raise exception 'trace des images perdue'; end if;
+  perform public.scans_restes();
+  if exists (select 1 from public.scans_chapitres where compte is null and etat <> 'suppression') then raise exception 'chapitre sans compte oublié'; end if;
 end $$;
 rollback;

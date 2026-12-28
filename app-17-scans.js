@@ -890,7 +890,7 @@ function viewDecoupe(){
       '<button class="iconbtn" aria-label="Fermer" onclick="goBack()">'+SC_CROIX+'</button>'+
       '<div class="htitle">'+(choix || scan.phase === 'envoi' ? 'Ajouter un chapitre' : scan.stocke ? 'Corriger le chapitre' : 'Vérifier la découpe')+'</div>'+
     '</div></header>'+
-    '<input type="file" id="scfic" accept="application/pdf,.pdf" style="display:none" onchange="scOuvrirFichier(this)">'+
+    '<input type="file" id="scfic" accept="application/pdf,.pdf" style="display:none" onchange="scOuvrirFichier(this)">'+champMemePdf()+
     '<div id="scncorps">'+corpsScan()+'</div>'+
     '<div id="scngrille" class="scngrille">'+(scan.phase === 'pret' ? scan.etat.planches.map(vignetteScan).join('') : '')+'</div>'+
     '<div id="scnbas" class="scnbas">'+basScan()+'</div></div>';
@@ -1033,13 +1033,15 @@ async function scOuvrirFichier(champ){
 
 function scChanger(etat, mot, sel){
   if(etat === scan.etat) return;
+  /* Un geste fait pendant l'enregistrement paraîtrait sauvé sans l'être. */
+  if(scan.occupe) return toast('Enregistrement en cours…');
   scan.passe = scan.passe.concat([{ etat:scan.etat, mot:mot }]).slice(-50);
   scan.etat = etat; scan.sel = sel || [];
   peindreScan();
 }
 function scAnnuler(){
   const p = scan.passe[scan.passe.length-1];
-  if(!p) return;
+  if(!p || scan.occupe) return;
   scan.passe = scan.passe.slice(0, -1); scan.etat = p.etat; scan.sel = [];
   peindreScan();
 }
@@ -1085,6 +1087,8 @@ async function scAgrandir(){
   scan.urls.push(src);
   openSheet('<h3>Planche '+(i+1)+'</h3><img class="scngrand" alt="Planche '+(i+1)+'" src="'+src+'">');
 }
+/* Ce que le serveur accepte, dit AVANT de compresser. */
+const SC_NUMERO = /^\d{1,5}(\.\d{1,2})?$/;
 function scChangerNumero(){
   openSheet('<h3>Numéro du chapitre</h3><input type="text" id="scnumero" class="scnchamp" inputmode="decimal" autocomplete="off" '+
     'aria-label="Numéro du chapitre" value="'+(scan.numero === null ? '' : esc(String(scan.numero).replace('.', ',')))+'">'+
@@ -1092,12 +1096,13 @@ function scChangerNumero(){
 }
 function scPoserNumero(){
   const v = document.getElementById('scnumero').value.trim().replace(',', '.');
-  if(!/^\d+(\.\d+)?$/.test(v)) return toast('Un numéro, par exemple 12 ou 10,5');
+  if(!SC_NUMERO.test(v)) return toast('Un numéro, par exemple 12 ou 10,5');
   scan.numero = parseFloat(v); closeSheet(); peindreScan();
 }
 async function scValider(){
   if(scan.phase !== 'pret' || scan.refus.length || !scan.etat.planches.length) return;
-  if(scan.numero === null) return scChangerNumero();
+  if(scan.numero === null || !SC_NUMERO.test(String(scan.numero))) return scChangerNumero();
+  if(scan.etat.planches.length > 500) return toast('500 planches au plus par chapitre : retires-en, ou coupe le PDF en deux');
   const d = scDoutes(scan.etat).length;
   if(d && !await confirmerDansFeuille(scPluriel(d, 'coupe', 'coupes') + ' à regarder',
       'Tu peux valider quand même, ou les regarder d\'abord.', 'Valider quand même', 'Les regarder')) return;

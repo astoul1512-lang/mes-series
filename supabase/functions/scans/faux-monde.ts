@@ -49,9 +49,14 @@ export class Monde {
     return new Monde(p);
   }
   async plafond(n: number) { this.garde.plafond = n; if (this.pg) await this.pg.q(`update public.scans_garde set plafond=${n}`); }
+  // Vingt et une minutes passent : les adresses d'envoi déjà données sont mortes.
+  async attendre() {
+    for (const c of this.chapitres) c.frais = false;
+    if (this.pg) await this.pg.q("update public.scans_chapitres set signe = signe - interval '21 minutes'");
+  }
   async vieillir(id: string) {
-    for (const c of this.chapitres) if (c.id === id) c.vieux = true;
-    if (this.pg) await this.pg.q(`update public.scans_chapitres set maj=now()-interval '8 days' where id='${id}'`);
+    for (const c of this.chapitres) if (c.id === id) { c.vieux = true; c.frais = false; }
+    if (this.pg) await this.pg.q(`update public.scans_chapitres set maj=now()-interval '8 days', signe=now()-interval '8 days' where id='${id}'`);
   }
 
   async sql(nom: string, a: A): Promise<A> {
@@ -73,17 +78,17 @@ export class Monde {
     switch (nom) {
       case "scans_ouvrir": {
         if (!this.autorises.includes(a.p_compte)) return { refus: "compte" };
-        const d = this.chapitres.find((c) => c.compte === a.p_compte && c.fiche_type === a.p_type && c.fiche_id === a.p_fiche && c.numero === a.p_numero);
+        const d = this.chapitres.find((c) => c.compte === a.p_compte && c.fiche_type === a.p_type && c.fiche_id === a.p_fiche && c.numero === a.p_numero && c.etat !== "suppression");
         if (d) return { refus: "doublon", id: d.id, etat: d.etat };
         if (this.garde.ecart > 0) return { refus: "bloque" };
         const o = a.p_planches.reduce((s: number, p: A) => s + p.o, 0);
         if (pris() + o > this.garde.plafond) return { refus: "plein", pris: pris(), demande: o, plafond: this.garde.plafond };
         const id = crypto.randomUUID();
-        this.chapitres.push({ id, compte: a.p_compte, fiche_type: a.p_type, fiche_id: a.p_fiche, numero: a.p_numero, nb: a.p_planches.length, octets: o, planches: a.p_planches, rebut: [], etat: "envoi" });
+        this.chapitres.push({ id, compte: a.p_compte, fiche_type: a.p_type, fiche_id: a.p_fiche, numero: a.p_numero, nb: a.p_planches.length, octets: o, planches: a.p_planches, rebut: [], etat: "envoi", frais: true });
         return { ok: true, id };
       }
       case "scans_chapitre": { const c = sien(a.p_id); return c ? structuredClone({ ...c, compte: undefined }) : null; }
-      case "scans_toucher": { const c = sien(a.p_id); if (c?.etat !== "envoi") return false; c.vieux = false; return true; }
+      case "scans_toucher": { const c = sien(a.p_id); if (c?.etat !== "envoi") return false; c.vieux = false; c.frais = true; return true; }
       case "scans_pret": { const c = sien(a.p_id); if (c?.etat !== "envoi") return false; c.etat = "pret"; return true; }
       case "scans_compter":
         if (this.jour.planches + a.p_planches > a.p_max_planches || this.jour.octets + a.p_octets > a.p_max_octets) return false;
@@ -98,16 +103,19 @@ export class Monde {
         return { ok: true, retirees: ote.length };
       }
       case "scans_a_supprimer": {
+        if (!a.p_id) this.autorises = this.autorises.filter((x) => x !== a.p_compte);
         const l = this.chapitres.filter((c) => c.compte === a.p_compte && (!a.p_id || c.id === a.p_id));
         l.forEach((c) => c.etat = "suppression"); return l.map((c) => c.id);
       }
-      case "scans_effaces": this.chapitres = this.chapitres.filter((c) => !(c.etat === "suppression" && a.p_ids.includes(c.id))); return null;
+      case "scans_effaces": this.chapitres = this.chapitres.filter((c) => !(c.etat === "suppression" && !c.frais && a.p_ids.includes(c.id)));
+        return this.chapitres.filter((c) => a.p_ids.includes(c.id)).length;
+      case "scans_finissables": return this.chapitres.filter((c) => c.etat === "suppression" && !c.frais).map((c) => c.id);
       case "scans_effacee": for (const c of this.chapitres) if (c.id === a.p_id) {
         c.octets -= c.rebut.filter((r: A) => a.p_cles.includes(r.c)).reduce((s: number, r: A) => s + r.o, 0);
         c.rebut = c.rebut.filter((r: A) => !a.p_cles.includes(r.c));
       } return null;
       case "scans_restes":
-        this.chapitres.forEach((c) => { if (c.etat === "envoi" && c.vieux) c.etat = "suppression"; });
+        this.chapitres.forEach((c) => { if ((c.etat === "envoi" && c.vieux) || !c.compte) c.etat = "suppression"; });
         return { chapitres: this.chapitres.filter((c) => c.etat === "suppression").map((c) => c.id),
           rebuts: this.chapitres.filter((c) => c.etat !== "suppression" && c.rebut.length).map((c) => ({ id: c.id, cles: c.rebut.map((r: A) => r.c) })) };
       case "scans_inventaire": return this.chapitres.map((c) => ({ id: c.id, octets: c.octets, cles: cles(c) }));
@@ -179,7 +187,13 @@ export class Monde {
         const r = await this.sql(url.pathname.split("/").at(-1)!, JSON.parse(String(init.body)));
         return r === null ? new Response(null, { status: 204 }) : Response.json(r);
       }
-      if (met === "DELETE" && url.pathname.includes("/admin/users/")) return new Response("", { status: this.panne.panneCompte ? 500 : 200 });
+      if (met === "DELETE" && url.pathname.includes("/admin/users/")) {
+        if (this.panne.panneCompte) return new Response("", { status: 500 });
+        const id = url.pathname.split("/").at(-1);
+        for (const c of this.chapitres) if (c.compte === id) c.compte = null;
+        if (this.pg) await this.pg.q(`delete from auth.users where id='${id}'`);
+        return new Response("");
+      }
       if (met === "DELETE") return new Response(null, { status: 204 });
       throw new Error("appel Supabase imprévu : " + met + " " + url.pathname);
     }) as typeof fetch;

@@ -5,7 +5,7 @@
 // `AVANT=<fichier>` rejoue aussi une version PRÉCÉDENTE de la fonction et compare
 // les deux suites d'appels, un par un : c'est la preuve qu'un compte sans
 // chapitre est supprimé comme avant.
-import { egal, Monde, NON, OUI } from "../scans/faux-monde.ts";
+import { CRON, egal, Monde, NON, OUI } from "../scans/faux-monde.ts";
 import { servir } from "../scans/relais.ts";
 
 // La fonction ouvre son port en se chargeant : on attrape ce qu'elle lui donne.
@@ -28,7 +28,7 @@ async function chapitres(m: Monde, combien: number) {
       body: JSON.stringify({ action: "ouvrir", type: "tv", fiche: 7, numero: i, planches: [{ w: 8, h: 12, o: 10, t: "w", p: 1, a: 0, b: 12 }] }) }))).json();
     await fetch(r.envois[0].url, { method: "PUT", headers: { "Content-Type": "image/webp" }, body: new Uint8Array(10) });
   }
-  m.appels = []; m.b2 = 0;
+  await m.attendre(); m.appels = []; m.b2 = 0;
 }
 
 cas("compte sans chapitre : supprimé, sans un appel à Backblaze, même en panne", async (m) => {
@@ -37,7 +37,7 @@ cas("compte sans chapitre : supprimé, sans un appel à Backblaze, même en pann
   egal(await partir(h, "non"), [200, { ok: true }]);
   egal(m.b2, 0, "appels à Backblaze");
   egal(m.appels.at(-1), "DELETE /auth/v1/admin/users/" + NON, "le compte part en dernier");
-  egal(m.appels.slice(1, 4), ["POST /rest/v1/rpc/scans_a_supprimer", `DELETE /rest/v1/scans_lecture?compte=eq.${NON}`, `DELETE /rest/v1/scans_autorises?compte=eq.${NON}`]);
+  egal(m.appels.slice(1, 3), ["POST /rest/v1/rpc/scans_a_supprimer", `DELETE /rest/v1/scans_lecture?compte=eq.${NON}`]);
   if (Deno.env.get("AVANT")) {
     const neufs = m.appels.filter((a) => !a.includes("/scans_") && !a.includes("/rpc/scans"));
     m.appels = [];
@@ -61,6 +61,22 @@ for (const combien of [2, 25]) cas(`compte avec ${combien} chapitres : images d'
   egal(m.objets.map((o) => o.v), ["z"], "ses images sont parties, pas celles des autres");
   egal(await m.sql("scans_inventaire", {}), [], "ses lignes aussi");
   egal(m.appels.at(-1), "DELETE /auth/v1/admin/users/" + OUI);
+});
+
+cas("un second appareil envoie pendant la suppression : aucune image ne reste", async (m) => {
+  await chapitres(m, 1);
+  const demander = (corps: unknown) => servir(new Request("https://f", { method: "POST", headers: { Authorization: "Bearer oui" }, body: JSON.stringify(corps) }));
+  const ch = (numero: number) => ({ action: "ouvrir", type: "tv", fiche: 7, numero, planches: [{ w: 8, h: 12, o: 10, t: "w", p: 1, a: 0, b: 12 }] });
+  const vieux = await (await demander(ch(8))).json(); // ouvert juste avant : ses adresses marchent encore
+  let s = 0;
+  m.pendantListe = async () => { s = (await demander(ch(9))).status; };
+  egal(await partir(await charger("./index.ts"), "oui"), [200, { ok: true }]);
+  if (s === 200) throw new Error("un chapitre s'est ouvert pendant la suppression");
+  await fetch(vieux.envois[0].url, { method: "PUT", headers: { "Content-Type": "image/webp" }, body: new Uint8Array(10) });
+  egal([m.objets.length, (await m.sql("scans_inventaire", {})).length], [1, 1], "arrivée trop tard, mais toujours connue et comptée");
+  await m.attendre();
+  await servir(new Request("https://f", { method: "POST", headers: { "x-cron-secret": CRON }, body: "{}" }));
+  egal([m.objets.length, await m.sql("scans_inventaire", {})], [0, []], "le contrôle de la nuit finit");
 });
 
 cas("Backblaze en panne : le compte et la bibliothèque restent entiers", async (m) => {

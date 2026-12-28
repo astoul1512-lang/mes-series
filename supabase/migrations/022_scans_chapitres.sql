@@ -34,10 +34,17 @@
 --   p, a, b  page du PDF, première et dernière ligne : de quoi refaire la même
 --            planche depuis le même fichier quand un envoi a été coupé
 --   g  vrai si cette image se lit collée sous la précédente (« Recoller »)
+-- `signe` : la dernière fois que des adresses d'ENVOI ont été données. Elles
+--   marchent un quart d'heure, même si le chapitre est supprimé entre-temps
+--   (relecture du 28/12 : cinq fois « ouvrir, supprimer, envoyer » stockait cinq
+--   chapitres pour zéro octet compté). La ligne, donc sa place, reste vingt
+--   minutes après cette date.
+-- `compte` à NULL : le compte est parti. La ligne reste, exprès : elle est la
+--   seule façon de retrouver les images. Le contrôle les efface, puis elle part.
 -- `rebut` : les images retirées, encore présentes chez Backblaze, donc comptées.
 create table if not exists public.scans_chapitres (
   id          uuid primary key default gen_random_uuid(),
-  compte      uuid not null references auth.users (id) on delete cascade,
+  compte      uuid references auth.users (id) on delete set null,
   fiche_type  text not null check (fiche_type in ('tv', 'movie')),
   fiche_id    int  not null check (fiche_id > 0),
   numero      numeric(7,2) not null check (numero >= 0),
@@ -48,8 +55,12 @@ create table if not exists public.scans_chapitres (
   etat        text   not null default 'envoi' check (etat in ('envoi', 'pret', 'suppression')),
   cree        timestamptz not null default now(),
   maj         timestamptz not null default now(),
-  unique (compte, fiche_type, fiche_id, numero)
+  signe       timestamptz not null default now()
 );
+-- Un chapitre en cours de suppression ne garde pas son numéro : on peut le
+-- renvoyer tout de suite.
+create unique index if not exists scans_chapitres_un on public.scans_chapitres (compte, fiche_type, fiche_id, numero)
+  where etat <> 'suppression';
 
 create table if not exists public.scans_lecture (
   compte    uuid not null references auth.users (id) on delete cascade,
@@ -108,8 +119,6 @@ grant select, insert, update, delete on table public.scans_lecture to authentica
 grant select, insert, update, delete
   on table public.scans_chapitres, public.scans_lecture, public.scans_garde, public.scans_jour
   to service_role;
--- `supprimer-compte` efface la ligne du compte dans la liste de la 021.
-grant delete on table public.scans_autorises to service_role;
 
 -- --- 3. Ouvrir un envoi : réserver la place ----------------------------------
 create or replace function public.scans_ouvrir(
@@ -127,14 +136,16 @@ declare
   v_octets bigint;
   v_id     uuid;
 begin
+  -- LE VERROU, avant toute lecture : la place prise, et le droit d'envoyer, que
+  -- la suppression du compte retire sous ce même verrou.
+  select * into strict v_garde from public.scans_garde where id = 1 for update;
   if not exists (select 1 from public.scans_autorises where compte = p_compte) then
     return jsonb_build_object('refus', 'compte');
   end if;
-  -- LE VERROU, avant toute lecture de la place prise.
-  select * into strict v_garde from public.scans_garde where id = 1 for update;
 
   select * into v_deja from public.scans_chapitres
-   where compte = p_compte and fiche_type = p_type and fiche_id = p_fiche and numero = p_numero;
+   where compte = p_compte and fiche_type = p_type and fiche_id = p_fiche and numero = p_numero
+     and etat <> 'suppression';
   if found then
     return jsonb_build_object('refus', 'doublon', 'id', v_deja.id, 'etat', v_deja.etat);
   end if;
@@ -169,7 +180,7 @@ create or replace function public.scans_toucher(p_compte uuid, p_id uuid)
 returns boolean
 language sql security definer set search_path = ''
 as $function$
-  with u as (update public.scans_chapitres set maj = now()
+  with u as (update public.scans_chapitres set maj = now(), signe = now()
               where id = p_id and compte = p_compte and etat = 'envoi' returning 1)
   select exists (select 1 from u);
 $function$;
@@ -252,23 +263,47 @@ end $function$;
 
 -- --- 7. Supprimer : marquer, effacer chez Backblaze, puis la ligne -----------
 --
--- `p_id` à NULL = tous les chapitres du compte (suppression du compte).
+-- `p_id` à NULL = tous les chapitres du compte (suppression du compte). Le droit
+-- d'envoyer part dans la même transaction, sous le verrou de `scans_ouvrir` : un
+-- second appareil ne peut plus rien ouvrir pendant qu'on efface.
 create or replace function public.scans_a_supprimer(p_compte uuid, p_id uuid default null)
 returns jsonb
-language sql security definer set search_path = ''
+language plpgsql security definer set search_path = ''
 as $function$
+declare v jsonb;
+begin
+  if p_id is null then
+    perform 1 from public.scans_garde where id = 1 for update;
+    delete from public.scans_autorises where compte = p_compte;
+  end if;
   with u as (update public.scans_chapitres set etat = 'suppression', maj = now()
               where compte = p_compte and (p_id is null or id = p_id) returning id)
-  select coalesce(jsonb_agg(id), '[]'::jsonb) from u;
-$function$;
+  select coalesce(jsonb_agg(id), '[]'::jsonb) into v from u;
+  return v;
+end $function$;
 
 -- Les deux suivantes s'appellent APRÈS l'effacement réel. La première ne retire
--- que des lignes bien marquées.
+-- que des lignes bien marquées, dont plus aucune adresse d'envoi ne marche. Elle
+-- rend le nombre de celles qui attendent encore.
 create or replace function public.scans_effaces(p_ids uuid[])
-returns void
-language sql security definer set search_path = ''
+returns int
+language plpgsql security definer set search_path = ''
 as $function$
-  delete from public.scans_chapitres where id = any (p_ids) and etat = 'suppression';
+begin
+  delete from public.scans_chapitres
+   where id = any (p_ids) and etat = 'suppression' and signe < now() - interval '20 minutes';
+  return (select count(*) from public.scans_chapitres where id = any (p_ids));
+end $function$;
+
+-- Les suppressions dont l'attente est finie. L'écran les termine en s'ouvrant,
+-- sans attendre la nuit.
+create or replace function public.scans_finissables()
+returns jsonb
+language sql stable security definer set search_path = ''
+as $function$
+  select coalesce(jsonb_agg(id), '[]'::jsonb) from (
+    select id from public.scans_chapitres
+     where etat = 'suppression' and signe < now() - interval '20 minutes' limit 20) x;
 $function$;
 
 -- Des images retirées quittent le rebut, et leur place est rendue.
@@ -287,14 +322,14 @@ $function$;
 -- --- 8. Le contrôle quotidien ------------------------------------------------
 --
 -- Ce qui reste à effacer. Un envoi sans nouvelle depuis sept jours est abandonné :
--- il est marqué ici, donc sa place revient.
+-- il est marqué ici, donc sa place revient. Un chapitre sans compte aussi.
 create or replace function public.scans_restes()
 returns jsonb
 language plpgsql security definer set search_path = ''
 as $function$
 begin
   update public.scans_chapitres set etat = 'suppression', maj = now()
-   where etat = 'envoi' and maj < now() - interval '7 days';
+   where (etat = 'envoi' and maj < now() - interval '7 days') or (compte is null and etat <> 'suppression');
   delete from public.scans_jour where jour < (now() at time zone 'utc')::date - 60;
   return jsonb_build_object(
     'chapitres', (select coalesce(jsonb_agg(id), '[]'::jsonb) from public.scans_chapitres where etat = 'suppression'),
@@ -378,7 +413,7 @@ begin
     'public.scans_toucher(uuid,uuid)', 'public.scans_pret(uuid,uuid)',
     'public.scans_compter(int,bigint,int,bigint)', 'public.scans_corriger(uuid,uuid,jsonb)',
     'public.scans_a_supprimer(uuid,uuid)', 'public.scans_effaces(uuid[])', 'public.scans_effacee(uuid,jsonb)',
-    'public.scans_restes()',
+    'public.scans_restes()', 'public.scans_finissables()',
     'public.scans_inventaire()', 'public.scans_noter_controle(bigint,bigint,int)',
     'public.scans_etat(uuid)', 'public.declencher_scans()']::regprocedure[]
   loop

@@ -22,6 +22,7 @@ async function demander(corps: A, jeton = "oui", entetes: Record<string, string>
   return { s: r.status, ...JSON.parse(t) };
 }
 const poser = (e: A, taille: number) => fetch(e.url, { method: "PUT", headers: { "Content-Type": e.type }, body: new Uint8Array(taille) });
+const nuit = () => demander({}, "", { "x-cron-secret": CRON });
 const etat = async (jeton = "oui") => await demander({ action: "etat" }, jeton);
 async function complet(numero: number, tailles: number[], jeton = "oui") {
   const r = await demander(chapitre(numero, tailles), jeton);
@@ -68,6 +69,8 @@ cas("deux envois en même temps près du plafond : un seul passe", async (m) => 
     const e = await etat();
     if (e.pris > 10_000) throw new Error("plafond franchi : " + e.pris);
     await demander({ action: "supprimer", id: l.find((x) => x.s === 200).id });
+    // L'app lit toujours l'état avant d'envoyer : c'est là que la place revient.
+    await m.attendre(); await etat();
   }
 });
 
@@ -127,7 +130,9 @@ cas("Backblaze en panne pendant une suppression : rien n'est oublié", async (m)
   egal((await demander({ action: "controler" })).rates, 1, "le contrôle le dit aussi");
   m.panne = {};
   egal((await demander({}, "", { "x-cron-secret": CRON })).rates, 0, "le contrôle du lendemain finit");
-  egal([m.objets.length, (await etat()).chapitres.length, (await etat()).pris], [0, 0, 0]);
+  egal([m.objets.length, (await etat()).pris], [0, 2000], "les images sont parties ; la place attend la fin des adresses d'envoi");
+  await m.attendre();
+  egal([(await etat()).chapitres.length, (await etat()).pris], [0, 0]);
 });
 
 cas("contrôle quotidien : un envoi en cours ou coupé ne bloque personne", async (m) => {
@@ -135,11 +140,43 @@ cas("contrôle quotidien : un envoi en cours ou coupé ne bloque personne", asyn
   const r = await demander(chapitre(2, [1000, 1000]));
   await poser(r.envois[0], 1000); await poser(r.envois[0], 1000); // coupé, avec un doublon
   const c = await demander({ action: "controler" });
-  egal([c.ecart, c.fichiers], [0, 1], "un doublon vu, aucun blocage");
+  egal([c.ecart, c.fichiers, m.objets.length], [0, 0, 2], "le doublon est effacé, aucun blocage");
   egal((await demander(chapitre(3, [10]))).s, 200, "on peut ajouter");
   // Un chapitre ouvert ou supprimé PENDANT le contrôle.
   m.pendantListe = async () => { await demander({ action: "supprimer", id: r.id }); };
-  egal((await demander({ action: "controler" })).ecart, 0, "supprimé pendant la liste");
+  egal((await nuit()).ecart, 0, "supprimé pendant la liste");
+});
+
+cas("tout est arrivé, dont une planche deux fois, puis l'app est fermée : le contrôle nettoie sans bloquer", async (m) => {
+  const r = await demander(chapitre(1, [1000]));
+  await poser(r.envois[0], 1000); await poser(r.envois[0], 1000);
+  egal([(await nuit()).ecart, m.objets.length], [0, 1], "le double est effacé, rien n'est bloqué");
+  egal((await demander(chapitre(2, [10]))).s, 200, "on peut ajouter");
+  egal((await demander({ action: "confirmer", id: r.id })).pret, true, "et l'envoi se termine");
+});
+
+cas("ouvrir, supprimer, puis envoyer avec les adresses gardées : jamais plus que compté", async (m) => {
+  await m.plafond(10_000);
+  let passes = 0;
+  for (let i = 0; i < 5; i++) {
+    const r = await demander(chapitre(1, [4000]));
+    if (r.s !== 200) { egal(r.refus, "plein"); continue; }
+    passes++;
+    egal(await demander({ action: "supprimer", id: r.id }), { s: 200, ok: true, attente: true });
+    await poser(r.envois[0], 4000);
+  }
+  const stocke = m.objets.reduce((s, o) => s + o.taille, 0), e = await etat();
+  egal([passes, stocke, e.pris], [2, 8000, 8000], "stocké = compté, sous le plafond");
+  await m.attendre();
+  egal([(await etat()).pris, m.objets.length], [0, 0], "vingt minutes après, ouvrir l'écran finit le ménage");
+});
+
+cas("« Revérifier » : une fois par minute, et une purge sans écart ne lit rien", async (m) => {
+  egal((await demander({ action: "controler" })).ok, true);
+  if (m.pg) egal((await demander({ action: "controler" })).refus, "patience");
+  const avant = m.b2;
+  egal((await demander({ action: "purger", fichiers: 1 })).ok, true);
+  egal(m.b2, avant);
 });
 
 cas("contrôle quotidien : des octets inconnus bloquent, se voient, et se débloquent", async (m) => {
@@ -188,7 +225,7 @@ cas("corriger : déplacer, retirer, recoller, et la place des retirées revient"
   m.panne = { panneEffacer: true };
   egal((await demander({ action: "corriger", id, ordre: [[d]] })).reste, true, "effacement raté, dit");
   egal((await etat()).pris, 900, "et compté");
-  m.panne = {}; await demander({ action: "controler" });
+  m.panne = {}; await nuit();
   egal([(await etat()).pris, m.objets.length], [400, 1], "rattrapé au contrôle");
 });
 

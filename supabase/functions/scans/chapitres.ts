@@ -100,7 +100,7 @@ async function confirmer(c: Coffre, uid: string, ch: Chapitre): Promise<Reponse>
   const { manque, trop } = trier(ch, await versions(c, ch.id + "/"));
   if (manque.length) return [{ manque: manque.length }];
   // Un ménage raté ne prive pas d'un chapitre complet : le contrôle quotidien
-  // retrouvera ce qui traîne.
+  // efface les versions en double avant de mesurer.
   try { await effacerVersions(c, trop); } catch { /* voir ci-dessus */ }
   return await sql<boolean>("scans_pret", { p_compte: uid, p_id: ch.id }) ? [{ pret: true }] : [{ refus: "introuvable" }, 409];
 }
@@ -135,16 +135,18 @@ async function corriger(c: Coffre, uid: string, ch: Chapitre, q: Record<string, 
   catch { return [{ ok: true, reste: true }]; }
 }
 
+// Rend le nombre de chapitres dont la ligne doit encore attendre : une adresse
+// d'envoi déjà donnée marche un quart d'heure, chapitre supprimé ou pas.
 const effacerChapitres = async (c: Coffre, ids: string[]) => {
   await effacerDossiers(c, ids.map((id) => id + "/"));
-  if (ids.length) await sql("scans_effaces", { p_ids: ids });
+  return ids.length ? await sql<number>("scans_effaces", { p_ids: ids }) : 0;
 };
 
 // Marqué d'abord : si Backblaze ne répond pas, le chapitre reste « en cours de
 // suppression », sa place reste comptée, et le contrôle quotidien reprend.
 async function supprimer(c: Coffre, uid: string, ch: Chapitre): Promise<Reponse> {
   await sql("scans_a_supprimer", { p_compte: uid, p_id: ch.id });
-  try { await effacerChapitres(c, [ch.id]); return [{ ok: true }]; }
+  try { return [await effacerChapitres(c, [ch.id]) ? { ok: true, attente: true } : { ok: true }]; }
   catch { return [{ ok: true, reste: true }]; }
 }
 
@@ -162,11 +164,16 @@ async function comparer(c: Coffre) {
     for (const k of x.cles) cles.add(`${x.id}/${k}`);
   }
   const attendu = [...place.values()].reduce((s, n) => s + n, 0), present = l.reduce((s, v) => s + v.taille, 0);
-  return { attendu, present, trop: l.filter((v) => !v.derniere || !cles.has(v.objet)) };
+  // Une version doublée par une plus récente : la réponse d'un envoi s'est perdue,
+  // l'app a renvoyé la planche. Sans version récente, on n'y touche pas.
+  const vives = new Set(l.filter((v) => v.derniere).map((v) => v.objet));
+  const doubles = l.filter((v) => !v.derniere && cles.has(v.objet) && vives.has(v.objet));
+  return { attendu, present, doubles, trop: l.filter((v) => !v.derniere || !cles.has(v.objet)) };
 }
 // NE BLOQUE QUE SI Backblaze contient PLUS que ce que la base a compté et
-// réservé (Adrien, 28/12) : un envoi en cours ou coupé garde sa réservation
-// entière, il ne peut donc pas déclencher cette alerte.
+// réservé (Adrien, 28/12). Un envoi coupé garde sa réservation entière, mais elle
+// ne couvre pas une planche arrivée DEUX fois quand toutes les autres sont là
+// (relecture du 28/12) : le contrôle efface donc ces doubles avant de juger.
 async function noter(r: { attendu: number; present: number; trop: Version[] }) {
   await sql("scans_noter_controle", { p_present: r.present, p_ecart: r.present - r.attendu, p_fichiers: r.trop.length });
 }
@@ -176,7 +183,8 @@ export async function controler(c: Coffre): Promise<Reponse> {
   let rates = 0;
   try { await effacerChapitres(c, a.chapitres); } catch { rates++; }
   for (const x of a.rebuts) try { await viderRebut(c, x.id, x.cles); } catch { rates++; }
-  const r = await comparer(c);
+  let r = await comparer(c);
+  if (r.doubles.length) try { await effacerVersions(c, r.doubles); r = await comparer(c); } catch { rates++; }
   await noter(r);
   return [{ ok: true, ecart: Math.max(0, r.present - r.attendu), fichiers: r.trop.length, rates }];
 }
@@ -190,12 +198,26 @@ async function purger(c: Coffre, q: Record<string, unknown>): Promise<Reponse> {
   return await controler(c);
 }
 
+// Un contrôle relit tout le bucket : une cinquantaine d'appels quand il est
+// plein, sur 2 500 gratuits par jour. Un doigt impatient ne doit pas les brûler.
+async function parLaPersonne(c: Coffre, uid: string, q: Record<string, unknown>): Promise<Reponse> {
+  const e = await sql<{ ecart: number; verifie: string | null }>("scans_etat", { p_compte: uid });
+  if (q.action === "purger") return e.ecart > 0 ? await purger(c, q) : [{ ok: true, ecart: 0, fichiers: 0, rates: 0 }];
+  if (e.verifie && Date.now() - Date.parse(e.verifie) < 60_000) return [{ refus: "patience" }, 429];
+  return await controler(c);
+}
+
+async function etat(c: Coffre, uid: string): Promise<Reponse> {
+  // Une panne de Backblaze ici ne prive pas de la liste : ce sera pour plus tard.
+  try { await effacerChapitres(c, await sql<string[]>("scans_finissables")); } catch { /* voir ci-dessus */ }
+  return [{ ...await sql<Record<string, unknown>>("scans_etat", { p_compte: uid }), maxPlanches: MAX_PLANCHES_JOUR, maxOctets: MAX_OCTETS_JOUR }];
+}
+
 export async function agir(c: Coffre, uid: string, q: Record<string, unknown>): Promise<Reponse> {
   switch (q.action) {
-    case "etat": return [{ ...await sql<Record<string, unknown>>("scans_etat", { p_compte: uid }), maxPlanches: MAX_PLANCHES_JOUR, maxOctets: MAX_OCTETS_JOUR }];
+    case "etat": return await etat(c, uid);
     case "ouvrir": return await ouvrir(c, uid, q);
-    case "controler": return await controler(c);
-    case "purger": return await purger(c, q);
+    case "controler": case "purger": return await parLaPersonne(c, uid, q);
   }
   const par: Record<string, (ch: Chapitre) => Promise<Reponse>> = {
     reprendre: (ch) => reprendre(c, uid, ch), confirmer: (ch) => confirmer(c, uid, ch), lire: (ch) => lire(c, ch, q),

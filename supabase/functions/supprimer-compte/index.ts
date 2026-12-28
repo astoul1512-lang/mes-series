@@ -76,6 +76,10 @@ Deno.serve(async (req: Request) => {
      s'arrête ICI : le compte et la bibliothèque restent entiers, la personne
      peut réessayer. Seuls ses chapitres sont déjà marqués « à supprimer », et
      le contrôle quotidien finira de les effacer.
+     `scans_a_supprimer` retire aussi, dans la même transaction, le droit d'en
+     envoyer d'autres : un second appareil ne peut pas glisser un chapitre pendant
+     l'effacement. Une ligne trop fraîche (ses adresses d'envoi marchent encore)
+     survit au compte, sans plus le nommer, et le contrôle quotidien la termine.
      Un compte sans chapitre ne parle jamais à Backblaze, et n'en dépend pas. */
   const rpc = (nom: string, args: unknown) =>
     fetch(`${URL_SB}/rest/v1/rpc/${nom}`, { method: "POST", headers: admin, body: JSON.stringify(args) });
@@ -94,7 +98,6 @@ Deno.serve(async (req: Request) => {
       if (!e.ok) throw new Error(`chapitres : ${e.status}`);
     }
     await efface(`scans_lecture?compte=eq.${uid}`);
-    await efface(`scans_autorises?compte=eq.${uid}`);
   };
 
   try {

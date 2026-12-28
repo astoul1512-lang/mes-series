@@ -199,7 +199,7 @@ async function parcours(nav, m){
   await page.evaluate(()=>{ scan = { phase:'pret', titre:'Autre', etat:{ planches:[], coupes:[] } }; });
   await page.locator('.chpligne').first().click(); await page.waitForTimeout(350);
   await bouton(page, '#sheetin', 'Voir et corriger').click(); await page.waitForTimeout(350);
-  await bouton(page, '#sheetin', 'Ouvrir quand même').click(); await page.waitForSelector('.scnvig');
+  await bouton(page, '#sheetin', 'Continuer').click(); await page.waitForSelector('.scnvig');
   await page.waitForFunction(()=> [...document.querySelectorAll('.scnvig img')].every(i=> i.naturalWidth > 0), null, { timeout:8000 }).catch(()=>{});
   ok(await page.evaluate(()=> [...document.querySelectorAll('.scnvig img')].every(i=> i.naturalWidth > 0)), 'les planches enregistrées s\'affichent : ce sont de vraies images');
   ok(await page.locator('.scnvalider .btn').isDisabled(), 'rien à enregistrer tant que rien n\'a changé');
@@ -247,6 +247,87 @@ async function parcours(nav, m){
   egal(page.erreurs, [], 'aucune erreur JavaScript');
 }
 
+/* RELECTURE DU 28/12 — un cas par défaut trouvé par quelqu'un qui n'avait pas écrit
+   le code. Chacun était vrai avant sa correction. */
+async function relecture(nav, m){
+  console.log('\n§11 — Les défauts trouvés à la relecture');
+  const page = await ouvrir(nav, m, 'oui', '00000000-0000-4000-8000-000000000001');
+  await page.evaluate(()=> localStorage.setItem('ms.scans.v1', db.auth.uid));
+  await page.chapitres();
+  egal([await page.evaluate(()=> [scMo(0), scMo(20000), scMo(12e6)]), /^0 Mo/.test(await page.lireTexte('.chpplace'))], [['0 Mo', '0,1 Mo', '12 Mo'], true], 'rien de stocké se lit « 0 Mo »');
+
+  page.couper = 3; page.puts = 0;
+  await decouper(page, 'Ao Ashi - Chapitre 21.pdf');
+  await page.locator('#chpok').click(); await attendre(page, 'Envoi arrêté');
+  await page.evaluate(()=> goBack()); await page.waitForTimeout(700);
+  egal(await page.locator('.chpcoupe').count(), 1, 'le chapitre coupé est dans la liste tout de suite');
+
+  /* Cache perdu, puis la carte « rechoisis le PDF » vue depuis l'écran d'ajout. */
+  page.couper = null;
+  await page.evaluate(()=> caches.delete('scans-planches'));
+  await page.evaluate(()=>{ envoiScan.blobs = {}; scRelancer(); }); await attendre(page, 'Rechoisis le même PDF');
+  await bouton(page, '#chpcorps', 'Ajouter un chapitre').click(); await page.waitForTimeout(450);
+  const [choix] = await Promise.all([page.waitForEvent('filechooser', { timeout:4000 }).catch(()=> null), bouton(page, '#chpenvoi', 'Choisir le PDF').click()]);
+  ok(choix && typeof choix.setFiles === 'function', '« Choisir le PDF » ouvre le sélecteur sur l\'écran d\'ajout aussi');
+  await page.evaluate(()=> goBack()); await page.waitForTimeout(700);
+
+  await page.locator('.chpcoupe').click(); await page.waitForTimeout(350);
+  await bouton(page, '#sheetin', 'Supprimer').click(); await page.waitForTimeout(350);
+  await bouton(page, '#sheetin', 'Supprimer').click(); await page.waitForTimeout(700);
+  await bouton(page, '#chpcorps', 'Ajouter un chapitre').click(); await page.waitForTimeout(450);
+  egal(await page.locator('.scnchoix').count(), 1, 'supprimer un envoi coupé rend l\'écran d\'ajout, pas un écran vide');
+  await page.evaluate(()=> goBack()); await page.waitForTimeout(700);
+
+  await decouper(page, 'Ao Ashi - Chapitre 21.pdf');
+  await page.locator('#chpok').click(); await attendre(page, '8 planches enregistrées');
+  ok(true, 'le même numéro se renvoie aussitôt après sa suppression');
+  await bouton(page, '#chpenvoi', 'Ajouter un autre').click(); await page.waitForTimeout(300);
+  await page.evaluate(()=> goBack()); await page.waitForTimeout(700);
+
+  /* Une découpe refusée, puis un autre envoi repris par-dessus. */
+  page.couper = 2; page.puts = 0;
+  await decouper(page, 'Ao Ashi - Chapitre 22.pdf');
+  await page.locator('#chpok').click(); await attendre(page, 'Envoi arrêté');
+  page.couper = null; await page.evaluate(()=> scRangerEnvoi());
+  const plafond = (await m.dire()).garde.plafond;
+  await m.dire({ plafond:1 });
+  await page.evaluate(()=> goBack()); await page.waitForTimeout(700);
+  await decouper(page, 'Ao Ashi - Chapitre 23.pdf');
+  await page.locator('#chpok').click(); await attendre(page, 'Envoi arrêté');
+  await m.dire({ plafond:plafond });
+  await page.evaluate(()=> goBack()); await page.waitForTimeout(700);
+  await page.locator('.chpcoupe').click(); await page.waitForTimeout(350);
+  await bouton(page, '#sheetin', 'Reprendre').click(); await attendre(page, '8 planches enregistrées');
+  egal(await page.evaluate(()=> [scan.phase, scan.numero, scan.etat && scan.etat.planches.length]), ['pret', 23, 8], 'la découpe refusée survit à la reprise d\'un autre chapitre');
+  await page.locator('.chpligne:not([disabled])').first().click(); await page.waitForTimeout(350);
+  await bouton(page, '#sheetin', 'Voir et corriger').click(); await page.waitForTimeout(350);
+  ok(/découpe n'est pas enregistrée/.test(await page.lireTexte('#sheetin')), 'et l\'app demande avant de l\'abandonner');
+  await bouton(page, '#sheetin', 'Continuer').click(); await page.waitForSelector('.scnvig');
+
+  /* Un geste pendant l'enregistrement. */
+  await page.locator('.scnvig').nth(0).click(); await bouton(page, '.scnactions', 'Plus tard').click();
+  const r = await page.evaluate(async ()=>{ const p = scCorriger(), a = scan.etat; scan.sel = [a.planches[0].id]; scDeplacer(1); const b = scan.etat; await p; return [a === b, scan.passe.length]; });
+  egal(r, [true, 0], 'un geste pendant l\'enregistrement est refusé, pas perdu');
+  await page.evaluate(()=>{ scan.sel = [scan.etat.planches[0].id]; scDeplacer(1); });
+  await page.evaluate(()=> goBack()); await page.waitForTimeout(700);
+  await bouton(page, '#chpcorps', 'Ajouter un chapitre').click(); await page.waitForTimeout(350);
+  ok(/corrections ne sont pas enregistrées/.test(await page.lireTexte('#sheetin')), 'des corrections en attente ne partent pas sans question');
+  await bouton(page, '#sheetin', 'Continuer').click(); await page.waitForSelector('.scnchoix');
+
+  /* Avant de compresser, pas après. */
+  egal(await page.evaluate(()=> ['12', '10.5', '10.55', '10.555', '100000'].map(v=> SC_NUMERO.test(v))), [true, true, true, false, false], 'un numéro que le serveur refuserait est refusé tout de suite');
+  const grand = await page.evaluate(async ()=>{
+    const c = scToile(1500, 12000), x = c.getContext('2d'); x.fillStyle = '#888'; x.fillRect(0, 0, 1500, 12000);
+    const page = { n:1, w:1500, h:12000, octets:new Uint8Array(await (await new Promise(f=> c.toBlob(f, 'image/jpeg'))).arrayBuffer()) };
+    page.jpeg = scLireJpeg(page.octets);
+    const o = scOuvrier(), e = await scCompresser(o, page, 0, 12000), m = await scCompresser(o, page, 0, 11900).catch(x=> x.code); o.fermer(); return [e.t, m];
+  });
+  egal(grand, ['j', 'trop-longue'], 'une image trop grande pour l\'iPhone garde son original, ou le dit');
+  await page.evaluate(async ()=>{ await scGarder('parti', 'x', new Blob(['a'])); await chargerChapitres(true); }); await page.waitForTimeout(300);
+  egal(await page.evaluate(async ()=> (await (await caches.open('scans-planches')).keys()).length), 0, 'les images d\'un chapitre disparu quittent l\'appareil');
+  egal(page.erreurs, [], 'aucune erreur JavaScript');
+}
+
 async function bruit(nav, m){
   console.log('\n§10 — Un navigateur qui modifie les pixels, et la mise en veille');
   const page = await ouvrir(nav, m, 'oui', '00000000-0000-4000-8000-000000000001');
@@ -275,8 +356,8 @@ async function bruit(nav, m){
 
 (async ()=>{
   const nav = await chromium.launch(), port = 20000 + process.pid % 20000;
-  const ms = await Promise.all([monde(port), monde(port + 1), monde(port + 2)]);
-  const l = await Promise.allSettled([autre(nav, ms[0]), parcours(nav, ms[1]), bruit(nav, ms[2])]);
+  const ms = await Promise.all([monde(port), monde(port + 1), monde(port + 2), monde(port + 3)]);
+  const l = await Promise.allSettled([autre(nav, ms[0]), parcours(nav, ms[1]), bruit(nav, ms[2]), relecture(nav, ms[3])]);
   l.forEach(x=>{ if(x.status === 'rejected') ok(false, 'parcours interrompu : ' + String(x.reason).slice(0, 700)); });
   ms.forEach(m=> m.tuer()); await nav.close();
   console.log(soucis ? '\n' + soucis + ' échec(s)' : '\nTout passe.');
