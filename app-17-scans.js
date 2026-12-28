@@ -2,8 +2,8 @@
 /* ===========================================================================
    LES SCANS — SPEC-13, LOT A : LA DÉCOUPE SEULE (28/12/2026)
 
-   Un PDF de manga entre, des planches dans l'ordre en sortent. Rien n'est
-   envoyé, rien n'est enregistré : le stockage est le lot B.
+   Un PDF de manga entre, des planches dans l'ordre en sortent. Rien ne part
+   d'ici : compresser et envoyer sont dans app-18.
 
    LA RÈGLE QUI PASSE AVANT TOUTES LES AUTRES : un doute se montre, il ne se
    tranche pas en silence. D'où trois niveaux, et pas deux :
@@ -866,10 +866,10 @@ function scEtatRetire(e, ids){
 
 /* ======================= 6. L'écran « Vérifier la découpe » =======================
 
-   Un écran d'essai, caché derrière la section « Développeur » des Réglages. Il
+   Il s'ouvre depuis « Mes chapitres » (app-18), pour les comptes inscrits. Il
    est plein écran (classe `accueil`), et son état vit ICI, en mémoire : quitter
    puis revenir retrouve les corrections ; recharger l'app les perd, et l'écran
-   le dit (« rien n'est enregistré »).
+   le dit. Il sert aussi à corriger un chapitre déjà enregistré (`scan.stocke`).
 
    DEUX ZONES DE REPEINT, jamais un `render()` entier : reconstruire soixante
    vignettes à chaque appui les ferait clignoter et perdrait la position. La
@@ -884,27 +884,32 @@ const SC_FLECHE = '<svg viewBox="0 0 34 20" fill="none" stroke="currentColor" st
 function scPluriel(n, un, des){ return n + ' ' + (n > 1 ? des : un); }
 
 function viewDecoupe(){
+  if(!scansOuverts()) return viewSettings();
   const choix = scan.phase === 'choix';
   return '<div class="scnecran"><header><div class="hbar">'+
       '<button class="iconbtn" aria-label="Fermer" onclick="goBack()">'+SC_CROIX+'</button>'+
-      '<div class="htitle">'+(choix ? 'Essayer la découpe' : 'Vérifier la découpe')+'</div>'+
+      '<div class="htitle">'+(choix || scan.phase === 'envoi' ? 'Ajouter un chapitre' : scan.stocke ? 'Corriger le chapitre' : 'Vérifier la découpe')+'</div>'+
     '</div></header>'+
-    '<input type="file" id="scfic" accept="application/pdf,.pdf" style="display:none" onchange="scOuvrirFichier(this)">'+
+    '<input type="file" id="scfic" accept="application/pdf,.pdf" style="display:none" onchange="scOuvrirFichier(this)">'+champMemePdf()+
     '<div id="scncorps">'+corpsScan()+'</div>'+
     '<div id="scngrille" class="scngrille">'+(scan.phase === 'pret' ? scan.etat.planches.map(vignetteScan).join('') : '')+'</div>'+
     '<div id="scnbas" class="scnbas">'+basScan()+'</div></div>';
 }
 function corpsScan(){
+  if(scan.phase === 'envoi') return '<div class="wrap">'+cadreEnvoi()+'</div>';
   if(scan.phase === 'choix')
     return '<div class="wrap"><button class="scnchoix" onclick="scChoisir()"><b>Choisir un PDF</b>'+
         '<span>Un chapitre à la fois</span></button>'+
       (scan.err ? '<div class="banner" role="alert">'+esc(scan.err)+'</div>' : '')+
       '<p class="small muted">Les longues bandes sont découpées en planches, et tu vérifies le résultat. '+
-      'Le fichier ne quitte pas cet appareil.</p></div>';
+      'Rien n\'est envoyé avant ta validation.</p></div>';
   if(scan.phase === 'lecture')
     return '<div class="wrap scnattente" role="status"><b id="scnav">'+esc(scan.avance || 'Lecture du PDF…')+'</b>'+
       '<span class="small muted">'+esc(scan.nom)+'</span></div>';
   const e = scan.etat, d = scDoutes(e), posees = scCoupesPosees(e).length, nettes = posees - d.length;
+  const grille = '<div class="scntitre">'+(e.planches.length > 1 ? 'Les '+e.planches.length+' planches, dans l\'ordre' : scPluriel(e.planches.length, 'planche', 'planches'))+'</div>'+
+    '<p class="scnsous">'+(scan.stocke ? 'Touche une planche pour la déplacer ou la retirer, ou deux voisines pour les recoller.' : 'Touche une planche pour la déplacer ou la retirer.')+'</p>';
+  if(scan.stocke) return '<div class="scnnom"><div><b>'+esc(scan.titre)+'</b><span class="small muted">Chapitre '+esc(scNum(scan.numero))+'</span></div></div>'+grille;
   let h = '<div class="scnnom"><div><b>'+esc(scan.titre)+'</b><span class="small muted">'+esc(scan.nom)+'</span></div>'+
       '<button class="scnnum" onclick="scChangerNumero()">'+
         (scan.numero === null ? 'Quel chapitre ?' : 'Chapitre '+esc(String(scan.numero).replace('.', ',')))+'</button></div>'+
@@ -931,14 +936,13 @@ function corpsScan(){
   }else if(posees)
     h += '<div class="scntitre">Toutes les coupes sont bonnes</div><p class="scnsous">'+
       (posees > 1 ? 'Les '+posees+' coupes tombent' : 'La coupe tombe')+' entre deux planches.</p>';
-  return h + '<div class="scntitre">'+(e.planches.length > 1 ? 'Les '+e.planches.length+' planches, dans l\'ordre' : scPluriel(e.planches.length, 'planche', 'planches'))+'</div>'+
-    '<p class="scnsous">Touche une planche pour la déplacer ou la retirer.</p>';
+  return h + grille;
 }
 function vignetteScan(p, i){
   const sel = scan.sel.indexOf(p.id) >= 0;
   return '<button class="scnvig'+(sel ? ' on' : '')+'" data-pl="'+esc(p.id)+'" aria-pressed="'+sel+'" aria-label="Planche '+(i+1)+'" '+
     'onclick="scToucher(\''+escJs(p.id)+'\')">'+
-    '<img alt="" class="'+(p.w > p.y1 - p.y0 || p.y1 - p.y0 > 2 * p.w ? 'large' : '')+'"'+(p.src ? ' src="'+p.src+'"' : '')+'><span>'+(i+1)+'</span></button>';
+    '<img alt="" class="'+(p.w > p.y1 - p.y0 || p.y1 - p.y0 > 2 * p.w ? 'large' : '')+'"'+(p.src ? ' src="'+esc(p.src)+'"' : '')+'><span>'+(i+1)+'</span></button>';
 }
 function basScan(){
   if(scan.phase !== 'pret') return '';
@@ -952,14 +956,16 @@ function basScan(){
       '<button class="btn ghost scnrouge" onclick="scRetirer()">Retirer</button></div>';
   }else if(n > 1)
     h = '<div class="scnactions"><button class="btn ghost" onclick="scLacher()">Tout lâcher</button>'+
+      (scCollables() ? '<button class="btn ghost" onclick="scColler()">Recoller</button>' : '')+
       '<button class="btn ghost scnrouge" onclick="scRetirer()">Retirer '+n+' planches</button></div>';
   else if(scan.passe.length)
     h = '<div class="scnactions"><span>'+esc(scan.passe[scan.passe.length-1].mot)+'</span>'+
       '<button class="btn ghost" onclick="scAnnuler()">Annuler</button></div>';
   const bloque = scan.refus.length || !e.planches.length;
+  if(scan.stocke) return h + '<div class="scnvalider"><button class="btn block" onclick="scCorriger()"'+(bloque || !scan.passe.length ? ' disabled' : '')+'>Enregistrer les corrections</button></div>';
   return h + '<div class="scnvalider"><button class="btn block" onclick="scValider()"'+(bloque ? ' disabled' : '')+'>'+
       (scan.refus.length ? 'Chapitre incomplet' : 'Valider la découpe')+'</button>'+
-    '<div class="small muted">Essai : rien n\'est enregistré · <button class="scnlien" onclick="scChoisir()">Autre fichier</button></div></div>';
+    '<div class="small muted">Rien n\'est envoyé avant ta validation · <button class="scnlien" onclick="scChoisir()">Autre fichier</button></div></div>';
 }
 
 /* Le repeint. `htmlDeLaVue` fabrique aussi l'écran pendant un geste : on ne
@@ -1002,6 +1008,8 @@ async function scOuvrirFichier(champ){
   if(!f) return;
   const j = ++scanJeton;
   scLiberer();
+  /* Avant tout : un navigateur qui brouille les pixels fausserait déjà les coupes. */
+  if(!scPixelsFideles()){ scan = { phase:'choix', err:SC_BRUIT }; if(view === 'decoupe') render(); return; }
   scan = { phase:'lecture', nom:f.name };
   peindreScan(); window.scrollTo(0, 0);
   try{
@@ -1025,13 +1033,15 @@ async function scOuvrirFichier(champ){
 
 function scChanger(etat, mot, sel){
   if(etat === scan.etat) return;
+  /* Un geste fait pendant l'enregistrement paraîtrait sauvé sans l'être. */
+  if(scan.occupe) return toast('Enregistrement en cours…');
   scan.passe = scan.passe.concat([{ etat:scan.etat, mot:mot }]).slice(-50);
   scan.etat = etat; scan.sel = sel || [];
   peindreScan();
 }
 function scAnnuler(){
   const p = scan.passe[scan.passe.length-1];
-  if(!p) return;
+  if(!p || scan.occupe) return;
   scan.passe = scan.passe.slice(0, -1); scan.etat = p.etat; scan.sel = [];
   peindreScan();
 }
@@ -1069,6 +1079,7 @@ async function scPlancheEnImage(p, larg){
 async function scAgrandir(){
   const id = scan.sel[0], i = scan.etat.planches.findIndex(p => p.id === id), p = scan.etat.planches[i], j = scanJeton;
   if(!p) return;
+  if(scan.stocke) return openSheet('<h3>Planche '+(i+1)+'</h3>'+p.srcs.map(u=> '<img class="scngrand scncolle" alt="Planche '+(i+1)+'" src="'+esc(u)+'">').join(''));
   let src = '';
   try{ src = await scPlancheEnImage(p, 1700); }catch(e){}
   if(j !== scanJeton || view !== 'decoupe' || scan.sel[0] !== id){ if(src) URL.revokeObjectURL(src); return; }
@@ -1076,6 +1087,8 @@ async function scAgrandir(){
   scan.urls.push(src);
   openSheet('<h3>Planche '+(i+1)+'</h3><img class="scngrand" alt="Planche '+(i+1)+'" src="'+src+'">');
 }
+/* Ce que le serveur accepte, dit AVANT de compresser. */
+const SC_NUMERO = /^\d{1,5}(\.\d{1,2})?$/;
 function scChangerNumero(){
   openSheet('<h3>Numéro du chapitre</h3><input type="text" id="scnumero" class="scnchamp" inputmode="decimal" autocomplete="off" '+
     'aria-label="Numéro du chapitre" value="'+(scan.numero === null ? '' : esc(String(scan.numero).replace('.', ',')))+'">'+
@@ -1083,14 +1096,15 @@ function scChangerNumero(){
 }
 function scPoserNumero(){
   const v = document.getElementById('scnumero').value.trim().replace(',', '.');
-  if(!/^\d+(\.\d+)?$/.test(v)) return toast('Un numéro, par exemple 12 ou 10,5');
+  if(!SC_NUMERO.test(v)) return toast('Un numéro, par exemple 12 ou 10,5');
   scan.numero = parseFloat(v); closeSheet(); peindreScan();
 }
 async function scValider(){
   if(scan.phase !== 'pret' || scan.refus.length || !scan.etat.planches.length) return;
-  if(scan.numero === null) return scChangerNumero();
+  if(scan.numero === null || !SC_NUMERO.test(String(scan.numero))) return scChangerNumero();
+  if(scan.etat.planches.length > 500) return toast('500 planches au plus par chapitre : retires-en, ou coupe le PDF en deux');
   const d = scDoutes(scan.etat).length;
   if(d && !await confirmerDansFeuille(scPluriel(d, 'coupe', 'coupes') + ' à regarder',
       'Tu peux valider quand même, ou les regarder d\'abord.', 'Valider quand même', 'Les regarder')) return;
-  toast('Découpe validée : ' + scPluriel(scan.etat.planches.length, 'planche', 'planches'));
+  scChoisirSerie();
 }

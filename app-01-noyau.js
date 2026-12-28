@@ -805,7 +805,9 @@ async function sbFetch(path, opt, retry){
   let body = null; try{ body = txt ? JSON.parse(txt) : null; }catch(e){ body = txt; }
   if(!r.ok){
     const msg = (body && (body.msg || body.message || body.error_description || body.error)) || ('erreur '+r.status);
-    const err = new Error(msg); err.status = r.status; throw err;
+    const err = new Error(msg); err.status = r.status;
+    /* Un refus de la fonction `scans` porte ses raisons dans le corps (28/12). */
+    err.corps = body; throw err;
   }
   return body;
 }
@@ -1024,6 +1026,8 @@ async function applySession(d){
 function adopterCompte(uid){
   if(!uid) return;
   if(db.proprio && db.proprio !== uid){
+    /* Les planches gardées sur l'appareil et l'accès aux chapitres (app-18). */
+    if(typeof scansOublierTout === 'function') scansOublierTout();
     db.shows = {}; db.movies = {};
     db.deleted = { shows:{}, movies:{} };
     db.syncedAt = null;

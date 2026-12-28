@@ -58,6 +58,10 @@ Dans *SQL Editor*, exécuter les fichiers de `migrations/` **dans l'ordre**.
 | `016_recos_centre.sql` | **SPEC-10** — le centre de notifications : recos reçues, retours et sorties |
 | `017_deux_cles_gemini.sql` | **01/09/2026** — `cle_env`, et l'échelle passe à cinq étages sur deux comptes Google |
 | `018_alerte_ia.sql` | **01/09/2026** — l'incident IA et sa bascule atomique : une seule notification par panne |
+| `019_etage_muet.sql` | **14/09/2026** — un étage de l'échelle IA qui se tait finit par se voir |
+| `020_pannes_visibles.sql` | **SPEC-12** — la sonde hebdomadaire et les deux règles qui disent une panne partielle |
+| `021_scans_acces.sql` | **SPEC-13 · lot B** — la liste des comptes qui ont accès aux chapitres de manga, vide au départ |
+| `022_scans_chapitres.sql` | **SPEC-13 · lot B** — les chapitres, le plafond réservé sous verrou, les limites du jour, le contrôle quotidien |
 
 > **Les trois dernières lignes manquaient à ce tableau** avant le 01/09/2026 :
 > `015` et `016` étaient passées en production sans y être inscrites. Une
@@ -156,6 +160,7 @@ supabase functions deploy tmdb             --no-verify-jwt
 supabase functions deploy supprimer-compte --no-verify-jwt
 supabase functions deploy notifier         --no-verify-jwt
 supabase functions deploy ia               --no-verify-jwt
+supabase functions deploy scans            --no-verify-jwt
 ```
 
 `verify_jwt` est désactivé volontairement, pour une raison différente à chaque
@@ -176,6 +181,13 @@ fois — et chacune est protégée autrement :
   jeton elle-même — comme `supprimer-compte` — et refuse en `401` tout ce qui
   n'en a pas. Elle est en outre protégée par la liste blanche des origines, la
   liste blanche fermée des tâches, et deux plafonds de requêtes.
+
+- **`scans`** vérifie le jeton, puis la liste des comptes de la `021`, avant tout
+  appel à Backblaze. Le planificateur, lui, présente le secret `scans` de
+  `cron_secrets`, tiré au hasard par la `022`. Elle demande trois secrets :
+  `B2_KEY_ID`, `B2_APPLICATION_KEY` et `B2_BUCKET`. **`supprimer-compte` embarque
+  deux de ses fichiers** (`coffre.ts`, `s3.ts`) : les modifier oblige à redéployer
+  les deux fonctions.
 
 ### 5 bis. L'adresse depuis laquelle l'app a le droit d'appeler `tmdb`
 
@@ -309,6 +321,20 @@ psql -d essai -f supabase/tests/014_relais_ia.test.sql
 > 10/08 la migration pose le grant elle-même, et le fichier de tests exige les
 > deux moitiés — `anon` ne peut pas, `service_role` peut encore. Sans le rôle, ce
 > second cas est simplement sauté (avec un `NOTICE`).
+
+#### Les chapitres (`021`, `022`, `scans`, `supprimer-compte`)
+
+```
+deno test -A supabase/functions/scans supabase/functions/supprimer-compte
+```
+
+Avec un PostgreSQL local (`postgres` sans mot de passe), les mêmes cas passent par
+le VRAI SQL, et deux connexions prouvent le verrou du plafond :
+
+```
+PG_PORT=5432 deno run -A supabase/tests/postgres.ts
+PG_PORT=5432 deno test -A supabase/functions/scans/chapitres.test.ts supabase/functions/supprimer-compte
+```
 
 > La logique vit dans `functions/tmdb/relais.ts` ; `functions/tmdb/index.ts`
 > ne fait plus que la brancher sur `Deno.serve`. C'est ce qui permet aux tests

@@ -1,0 +1,10 @@
+L'encodeur WebP de l'ajout d'un chapitre (SPEC-13 lot B, 28/12/2026).
+
+webp_enc_simd.js et webp_enc_simd.wasm viennent TELS QUELS du paquet npm
+@jsquash/webp 1.5.0 (Apache 2.0, voir LICENSE-jsquash.txt), qui compile libwebp
+de Google (voir LICENSE-libwebp.txt). Ne pas les modifier, ne pas les mettre a
+jour sans refaire la mesure : un envoi coupe se termine en refabriquant les
+memes images a l'octet pres, et une autre version ne les rendrait pas.
+
+ouvrier.js est a nous. Rien d'ici n'est dans le SHELL du service worker : ces
+fichiers ne sont charges qu'a l'ajout d'un chapitre.

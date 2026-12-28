@@ -11,7 +11,7 @@
    et l'app affiche un bandeau « Recharger » (app-08). Le réseau ne reste le
    premier recours que pour un fichier ABSENT du cache.
    Les appels TMDB ne sont jamais mis en cache. */
-const CACHE = 'mes-series-v123';
+const CACHE = 'mes-series-v124';
 
 const SHELL = ['./', './index.html', './app.css', './manifest.json',
                './icon-192.png', './icon-512.png',
@@ -36,7 +36,12 @@ const SHELL = ['./', './index.html', './app.css', './manifest.json',
                './app-14-ia.js',
                './app-15-filtres.js',
                './app-16-duel-plus.js',
-               './app-17-scans.js'];
+               './app-17-scans.js',
+               './app-18-chapitres.js'];
+
+/* SPEC-13 lot B (28/12/2026) — les planches compressées d'un envoi coupé. Effacées
+   à chaque mise en production, elles obligeraient à rechoisir le PDF. */
+const GARDES = ['scans-planches'];
 
 self.addEventListener('install', e => {
   e.waitUntil(
@@ -62,7 +67,7 @@ self.addEventListener('install', e => {
 self.addEventListener('activate', e => {
   e.waitUntil(
     caches.keys()
-      .then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k))))
+      .then(ks => Promise.all(ks.filter(k => k !== CACHE && GARDES.indexOf(k) < 0).map(k => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });

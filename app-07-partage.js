@@ -1150,6 +1150,7 @@ async function doSupprimerCompte(){
     /* Le compte n'existe plus : on oublie la session et tout ce qui décrivait
        les échanges avec les autres. Les titres, eux, restent sur l'appareil. */
     if(typeof oublierAppareil === 'function') oublierAppareil();
+    if(typeof scansOublierTout === 'function') scansOublierTout();
     db.auth = null;
     /* C2 (09/08) — LE PROPRIÉTAIRE PART AVEC LE COMPTE.
        `db.proprio` restait sur l'identifiant d'un compte qui n'existe plus.

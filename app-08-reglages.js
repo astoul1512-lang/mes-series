@@ -196,9 +196,11 @@ function viewSettings(){
     html += '<div class="sectitle">Développeur</div><div class="wrap" style="padding-top:0">'+
       ligne('Banc d\'essai IA', 'Les rangées composées par l\'IA, face à celles d\'aujourd\'hui',
             "go('banc',{from:'settings'})", I.eclair)+
-      ligne('Découpe des mangas', 'Essayer un PDF et vérifier ses planches',
-            "go('decoupe',{from:'settings'})", I.eclair)+
+      /* SPEC-13 lot B — la ligne n'existe que pour les comptes inscrits. */
+      (typeof scansOuverts === 'function' && scansOuverts() ? ligne('Mes chapitres', 'Ajouter un PDF, corriger, supprimer',
+            "go('chapitres',{from:'settings'})", I.eclair) : '')+
     '</div>';
+  if(typeof scansVerifier === 'function') scansVerifier();
 
   html += '<div class="wrap tiny muted center" style="padding-top:6px;padding-bottom:30px" '+
     'onclick="toucherPiedReglages()">'+

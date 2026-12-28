@@ -3301,3 +3301,38 @@ body.rphnette .rphrase{background:#15171e}
   .scngrand{width:100%;height:auto;border-radius:8px}
   .scnchamp{width:100%;height:48px;margin:10px 0 14px;padding:0 14px;font-size:17px;border-radius:11px;
     background:var(--surface2);border:1px solid var(--line);outline:none}
+
+  /* ===== SPEC-13 lot B — Mes chapitres (app-18). Préfixe `chp`. ===== */
+  .scncolle{display:block;border-radius:0}
+  .chpcarte{margin:0 0 16px;padding:14px 16px;background:var(--surface);border:1px solid var(--line);border-radius:14px}
+  .chpcarte b,.chpcarte span{display:block}
+  .chpcarte span{margin-top:3px;font-size:13.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+  .chpcarte p{margin:10px 0 0}
+  .chpbarre{height:6px;margin-top:10px;border-radius:3px;background:var(--surface2);overflow:hidden}
+  .chpbarre i{display:block;height:100%;border-radius:3px;background:#5b9bff;transition:width .25s}
+  .chpplein i{background:#ffb84d}
+  .chperr{font-size:13.5px;color:#ffb3b3}
+  .chpduo{display:flex;gap:8px;margin-top:12px}
+  .chpduo .btn{flex:1;min-height:44px;padding:6px 8px;font-size:14px}
+  .chpbloc{margin:0 0 16px}
+  .chpplace{margin:16px 0 20px}
+  .chpplace > div:first-child{display:flex;align-items:baseline;gap:6px}
+  .chpplace b{font-size:22px;font-weight:800;letter-spacing:-.4px}
+  .chpplace span{font-size:13.5px;color:var(--muted)}
+  .chpplace p{margin:8px 0 0}
+  .chptete{display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;min-height:48px;margin-top:8px;
+    text-align:left;border-top:1px solid var(--line)}
+  .chptete b{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px;font-weight:750}
+  .chptete span{flex:none;font-size:12.5px;color:var(--muted)}
+  .chpligne{display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;min-height:46px;padding:0 0 0 14px;
+    text-align:left;font-size:14.5px}
+  .chpligne b{font-weight:600}
+  .chpligne span{font-size:12.5px;color:var(--muted)}
+  .chpligne:disabled{opacity:.5}
+  .chpcoupe span{color:#ffb84d}
+  .chpserie{display:flex;align-items:center;gap:12px;width:100%;padding:8px;margin-bottom:6px;text-align:left;
+    border:1px solid var(--line);border-radius:12px}
+  .chpserie.on{border-color:#5b9bff;background:rgba(91,155,255,.12)}
+  .chpserie b{display:block;font-size:14.5px}
+  .chpserie em{display:block;font-style:normal;font-size:12.5px;color:var(--muted)}
+  .chpaff{flex:none;width:36px;height:54px;border-radius:5px;overflow:hidden;font-size:0}
