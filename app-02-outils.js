@@ -1890,6 +1890,9 @@ const RAILS = '.rangee, .cast, .rattrap, .filmrow, .chips, .souschips, .seasonpi
 
   document.addEventListener('touchstart', e=>{
     const t = e.touches[0];
+    /* SPEC-13 lot C1 — un second doigt (pour agrandir une planche) annule le retour
+       commencé. Oublié en route, il laissait l'écran décalé. */
+    if(e.touches.length > 1){ if(actif && !surVideo) glisseRetour.terminer(false); x0=null; actif=false; return; }
     actif = false;
     surVideo = typeof lecteurOuvert === 'function' && lecteurOuvert();
     /* C4.2 — TOUS les rails horizontaux ont `padding-left: 16px`, donc leur

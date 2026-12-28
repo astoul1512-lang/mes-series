@@ -1101,17 +1101,18 @@ async function validerNouveauMdp(){
 }
 
 /* Se déconnecter n'efface rien, mais mieux vaut le dire que le laisser deviner. */
-function confirmerDeconnexion(){
-  /* Une lecture pas encore envoyée serait perdue : on la fait partir pendant que la
-     question est posée, et on le dit s'il n'y a pas de réseau. */
-  const manga = typeof scansOuverts === 'function' && scansOuverts(), reste = manga && Object.keys(mgAttente()).length;
-  if(reste) mgEnvoyer();
+async function confirmerDeconnexion(){
+  /* Une lecture pas encore envoyée serait perdue : on la fait partir AVANT de poser
+     la question, une seconde et demie au plus, et on dit si elle est restée là. */
+  const manga = typeof scansOuverts === 'function' && scansOuverts();
+  if(manga && Object.keys(mgAttente()).length) await Promise.race([mgEnvoyer(true), new Promise(f=> setTimeout(f, 1500))]);
+  const reste = manga && Object.keys(mgAttente()).length;
   openSheet('<h3>Se déconnecter ?</h3>'+
     '<p class="small muted" style="margin:0 0 8px">L\'app se refermera sur l\'écran de connexion : '+
     'tes séries ne seront plus accessibles tant que tu ne t\'es pas reconnecté. Rien n\'est effacé — '+
     'avec le même compte, tout revient tel quel, et tout de suite.</p>'+
     (manga ? '<p class="small muted" style="margin:0 0 8px">Les chapitres gardés sur cet appareil seront effacés d\'ici.'+
-      (reste && navigator.onLine === false ? ' <b>Ta dernière lecture n\'est pas encore envoyée : attends d\'avoir du réseau.</b>' : '')+'</p>' : '')+
+      (reste ? ' <b>Ta dernière lecture n\'est pas encore envoyée. Attends d\'avoir du réseau pour ne pas la perdre.</b>' : '')+'</p>' : '')+
     '<button class="opt danger" onclick="closeSheet();sbSignOut()">Se déconnecter</button>'+
     '<button class="opt" onclick="closeSheet()">Annuler</button>');
 }

@@ -26,6 +26,9 @@
 const LC_CACHE = 'scans-lecture', LC_INDEX = 'ms.scans.local', LC_MAX = 300e6;
 const lcVignettes = {};
 let lcLocal = null, lcGen = 0, lcMenageFait = false;
+/* Les chapitres en train d'arriver. Quitter l'écran ne les arrête pas : y revenir doit
+   retrouver le même, pas le redemander et le compter deux fois dans la journée. */
+const lcVols = {};
 
 function lcAdresse(id, cle){ return location.origin + '/__lecture/' + id + '/' + cle; }
 async function lcOuvrirCache(){ try{ return await caches.open(LC_CACHE); }catch(e){ return null; } }
@@ -45,6 +48,7 @@ function lcBilan(){
 }
 function lcOublier(){
   lcGen++; lcFermer(); lcLocal = null; lcMenageFait = false;
+  Object.keys(lcVols).forEach(k=>{ delete lcVols[k]; });
   Object.keys(lcVignettes).forEach(lcJeterVignette);
   try{ localStorage.removeItem(LC_INDEX); }catch(e){}
   if(typeof caches !== 'undefined') caches.delete(LC_CACHE).catch(()=>{});
@@ -122,7 +126,8 @@ const LC_PATIENCE = 45000;
 
 /* Le chapitre suivant PREND LA PLACE du précédent dans l'historique : le retour
    ramène là d'où l'on a ouvert le lecteur, pas au chapitre d'avant. */
-function lcOuvrir(id){
+async function lcOuvrir(id){
+  if(view === 'lecteur') await scFermerFeuille();
   if(view === 'lecteur') return go('lecteur', { id:id, from:params.from }, 'none', { remplacer:true });
   go('lecteur', { id:id, from:view }, 'enter');
 }
@@ -176,17 +181,28 @@ function lcPlanches(pl){
 }
 async function lcDemarrer(id){
   lcFermer();
-  const c = scChapitre(id), l = lc = { id:id, c:c, phase:'attente', pl:[], img:{}, urls:{}, i:0, z:1, x:0, y:0, barres:true, gen:lcGen,
+  const c = scChapitre(id), vol = lcVols[id];
+  if(vol && c && vol.c.maj === c.maj){
+    lc = vol; vol.ferme = false; vol.barres = true; vol.z = 1; vol.x = vol.y = 0; vol.tourne = false;
+    if(vol.phase === 'pret'){ vol.i = lcDepart(vol, mgLecture(c)); lcLue(vol); }
+    lcDessiner(); lcVeiller();
+    return;
+  }
+  const l = lc = { id:id, c:c, phase:'attente', pl:[], img:{}, urls:{}, i:0, z:1, x:0, y:0, barres:true, gen:lcGen,
     connu:c && c.lecture ? c.lecture.maj : 0 };
   lcDessiner(); lcVeiller();
+  lcVols[id] = l;
+  try{ await lcCharger(l, id, c); }finally{ if(lcVols[id] === l && !l.encours) delete lcVols[id]; }
+}
+async function lcCharger(l, id, c){
   if(!c || c.etat !== 'pret') return lcDire(l, scErreur('absent', 'Ce chapitre n\'est plus disponible.'));
   const vieux = lcIndex()[id], cache = await lcOuvrirCache();
   /* Corrigé depuis (planche retirée, ordre changé) : on redemande l'ordre, ce qui ne
      compte pas dans la limite. Sans réseau, l'ancien ordre vaut mieux que rien. */
-  let pl = vieux && vieux.pl, manque = null, rep = null, coupe = null;
+  let pl = vieux && vieux.pl, manque = null, rep = null, coupe = null, maj = c.maj;
   try{
     if(vieux && vieux.maj !== c.maj)
-      try{ rep = await scServeur({ action:'lire', id:id, cles:[] }); pl = null; }catch(e){ if(e.code !== 'reseau') throw e; }
+      try{ rep = await scServeur({ action:'lire', id:id, cles:[] }); pl = null; }catch(e){ if(e.refus) throw e; maj = vieux.maj; }   // panne : à redemander la prochaine fois
     if(rep) pl = rep.planches.map(p=> [p.c, p.w, p.h, p.g ? 1 : 0]);
     if(pl){
       manque = [];
@@ -201,15 +217,17 @@ async function lcDemarrer(id){
         rep.planches.forEach(p=>{ if(p.url) l.urls[p.c] = p.url; });
         if(!pl) pl = rep.planches.map(p=> [p.c, p.w, p.h, p.g ? 1 : 0]);
       }catch(e){
-        /* Hors connexion avec une partie du chapitre : on lit cette partie. */
-        if(e.code !== 'reseau' || !pl || manque.length === pl.length) throw e;
+        /* Hors connexion, ou serveur en panne, avec une partie du chapitre : on lit cette partie. */
+        if(e.refus || !pl || manque.length === pl.length) throw e;
         coupe = e;
       }
   }catch(e){ if(e.refus === 'introuvable') chargerChapitres(true); return lcDire(l, e); }
   if(l.gen !== lcGen || !pl.length) return;
   pl.forEach(p=>{ l.img[p[0]] = { e:!manque || manque.indexOf(p[0]) >= 0 ? coupe ? 'rate' : 'attente' : 'local' }; });
   lcFairePlace(id, c.octets);
-  lcIndex()[id] = { vu:Date.now(), maj:c.maj, octets:c.octets, pl:pl, plein:!!manque && !manque.length };
+  /* La première planche a changé : la vignette aussi. */
+  if(vieux && vieux.pl[0][0] !== pl[0][0]){ lcJeterVignette(id); if(cache) cache.delete(lcAdresse(id, 'vignette')).catch(()=>{}); }
+  lcIndex()[id] = { vu:Date.now(), maj:maj, octets:c.octets, pl:pl, plein:!!manque && !manque.length };
   lcGarderIndex();
   try{ if(navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(()=>{}); }catch(e){}
   l.pl = lcPlanches(pl);
@@ -233,7 +251,7 @@ function lcRang(l, cle){ return l.pl.findIndex(p=> p.im.some(x=> x.c === cle)); 
    réseau avec elles et arriverait en dernier. Puis la suite, puis ce qui précède. */
 async function lcTelecharger(l, cache){
   if(l.encours) return;
-  l.encours = true;
+  l.encours = true; lcVols[l.id] = l;
   const suivante = ()=>{
     const n = l.pl.length;
     for(let k = 0; k < n; k++){
@@ -253,7 +271,9 @@ async function lcTelecharger(l, cache){
         if(!b.size) break;
         if(l.gen !== lcGen) return;
         let garde = false;
-        if(cache) try{ await cache.put(lcAdresse(l.id, cle), new Response(b)); garde = true; }catch(e){}
+        /* Évincé pendant qu'il arrivait : ses images ne seraient comptées nulle part. */
+        if(cache && lcIndex()[l.id]) try{ await cache.put(lcAdresse(l.id, cle), new Response(b)); garde = true; }catch(e){}
+        if(garde && l.gen === lcGen && !lcIndex()[l.id]){ garde = false; await cache.delete(lcAdresse(l.id, cle)).catch(()=>{}); }
         if(l.gen !== lcGen){ if(cache) caches.delete(LC_CACHE).catch(()=>{}); return; }
         /* Appareil plein : la planche reste en mémoire, le temps de la lecture. */
         im.e = 'local'; if(!garde){ im.blob = b; l.volatile = true; }
@@ -268,13 +288,13 @@ async function lcTelecharger(l, cache){
   if(premiere) await une(premiere);
   const ouvrier = async ()=>{ for(let c; l.gen === lcGen && (c = suivante());) await une(c); };
   await Promise.all([ouvrier(), ouvrier(), ouvrier(), ouvrier()]);
-  l.encours = false;
+  l.encours = false; if(lcVols[l.id] === l) delete lcVols[l.id];
   if(l.gen !== lcGen) return;
   const x = lcIndex()[l.id];
   if(x && !l.volatile && Object.keys(l.img).every(k=> l.img[k].e === 'local')){ x.plein = true; lcGarderIndex(); lcChargerVignette(l.id); }
-  if(l === lc) lcBarres();
+  if(l === lc) lcCompterRecu();
 }
-function lcArrivee(l, cle){ if(l === lc){ const i = lcRang(l, cle); if(Math.abs(i - l.i) <= 1) lcPoser(); lcBarres(); } }
+function lcArrivee(l, cle){ if(l === lc){ const i = lcRang(l, cle); if(Math.abs(i - l.i) <= 1) lcPoser(); lcCompterRecu(); } }
 /* Les planches ratées, avec des adresses neuves. Au retour du réseau, au réveil de
    l'écran, ou à la main. */
 async function lcRelancer(){
@@ -361,7 +381,7 @@ function lcEtatPage(l, i){
 function lcPage(l, i){
   if(i >= l.pl.length) return lcFin(l);
   const p = l.pl[i], im = p.im.map(x=> l.img[x.c]);
-  if(im.some(x=> x.e === 'rate')) return '<div class="lctmot"><b>Planche '+(i+1)+' non chargée</b><span>La connexion a été coupée.</span><button class="btn" onclick="lcRelancer()">Réessayer</button></div>';
+  if(im.some(x=> x.e === 'rate')) return '<div class="lctmot"><b>Planche '+(i+1)+' non chargée</b><span>Vérifie ta connexion, puis réessaie.</span><button class="btn" onclick="lcRelancer()">Réessayer</button></div>';
   if(!im.every(x=> x.url)) return '<div class="lctmot" role="status"><i class="lctrond"></i><span>Planche '+(i+1)+'</span></div>';
   const [w, h] = lcTaille(l, i);
   return '<div class="lctimg" style="width:'+w+'px;height:'+h+'px">'+p.im.map((x, k)=>
@@ -397,12 +417,22 @@ function lcBarres(){
     const pas = (sens, nom, trace)=> '<button class="iconbtn" aria-label="'+nom+'" onclick="lcVoisin('+sens+')"'+(mgApres(l.c, sens) ? '' : ' disabled')+'>'+
       '<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="'+trace+'"/></svg></button>';
     b.innerHTML = '<div class="lctrang">'+pas(-1, 'Chapitre précédent', 'M18 6v12l-9-6zM6 6v12')+
-      '<input type="range" id="lctcurseur" aria-label="Planche" min="1" step="1" oninput="lcCompter(+this.value)" onchange="lcAller(+this.value-1)">'+
+      '<input type="range" id="lctcurseur" aria-label="Planche" min="1" step="1" oninput="lcTenir(+this.value)" onchange="lcLacherCurseur(+this.value)">'+
       pas(1, 'Chapitre suivant', 'M6 6v12l9-6zM18 6v12')+'</div><div class="lctpied"><b id="lctou"></b><span id="lctrecu"></span></div>';
   }
-  const c = document.getElementById('lctcurseur'), recu = Object.keys(l.img).filter(k=> l.img[k].e === 'local').length, total = Object.keys(l.img).length;
-  c.max = n; c.value = i + 1; lcCompter(i + 1);
-  document.getElementById('lctrecu').textContent = recu < total ? 'Reçu : ' + recu + ' sur ' + total : l.volatile ? '' : 'Sur cet appareil';
+  const c = document.getElementById('lctcurseur');
+  c.max = n; if(!l.tient){ c.value = i + 1; lcCompter(i + 1); }
+  lcCompterRecu();
+}
+/* Une planche qui arrive ne touche qu'à ce compteur : reposer le curseur l'arracherait
+   au doigt qui le tient. */
+function lcTenir(n){ if(lc) lc.tient = true; lcCompter(n); }
+function lcLacherCurseur(n){ if(!lc) return; lc.tient = false; lcAller(n - 1); lcBarres(); }
+function lcCompterRecu(){
+  const l = lc, el = document.getElementById('lctrecu');
+  if(!l || !el) return;
+  const recu = Object.keys(l.img).filter(k=> l.img[k].e === 'local').length, total = Object.keys(l.img).length;
+  el.textContent = recu < total ? 'Reçu : ' + recu + ' sur ' + total : l.volatile ? '' : 'Sur cet appareil';
 }
 function lcCompter(n){ document.getElementById('lctou').textContent = n + ' sur ' + lc.pl.length; }
 function lcVoisin(sens){
@@ -544,7 +574,7 @@ function lcAilleurs(){
   const l = lc, el = document.getElementById('lctailleurs'), c = l && scChapitre(l.id), v = c && c.lecture;
   if(!el || !l || l.phase !== 'pret') return;
   if(c) l.c = c;
-  if(!v || v.lu || v.maj <= l.connu) return;
+  if(!v || v.lu || v.maj <= l.connu || mgMiennes.has(l.id + ':' + v.maj)) return;
   l.connu = v.maj;
   const i = v.cle ? lcRang(l, v.cle) : v.planche;
   if(i < 0 || i === l.i || i >= l.pl.length) return;

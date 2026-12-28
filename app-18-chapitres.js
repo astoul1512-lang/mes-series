@@ -546,8 +546,13 @@ function scGarderEtat(){
 }
 function scChapitre(id){ const s = scEtatConnu(); return s ? s.chapitres.find(c=> c.id === id) : undefined; }
 /* Ce que la base a retenu après un envoi de lectures (app-19). */
+function scPlusRecente(a, b){
+  if(!a || !b) return a || b || null;
+  const p = b.maj > a.maj ? b : a, l = b.lu_maj > a.lu_maj ? b : a;
+  return { planche:p.planche, cle:p.cle, maj:p.maj, lu:l.lu, lu_maj:l.lu_maj };
+}
 function scLecturesRecues(lignes){
-  lignes.forEach(x=>{ const c = scChapitre(x.id); if(c) c.lecture = { planche:x.planche, cle:x.cle, maj:x.maj, lu:x.lu, lu_maj:x.lu_maj }; });
+  lignes.forEach(x=>{ const c = scChapitre(x.id); if(c) c.lecture = scPlusRecente({ planche:x.planche, cle:x.cle, maj:x.maj, lu:x.lu, lu_maj:x.lu_maj }, c.lecture); });
   scGarderEtat();
 }
 
@@ -565,6 +570,9 @@ async function scRelireListe(m){
   m.encore = false;
   try{ etat = await scServeur({ action:'etat' }); }catch(e){ err = e.message; }
   if(m !== mesChapitres) return;
+  /* Partie avant un envoi de lecture, la liste peut revenir après lui : elle ne doit
+     pas ramener une planche plus ancienne que celle déjà retenue. */
+  if(m.etat && etat !== m.etat) etat.chapitres.forEach(c=>{ const x = scChapitre(c.id); c.lecture = scPlusRecente(c.lecture, x && x.lecture); });
   const change = JSON.stringify([m.etat, m.err]) !== JSON.stringify([etat, err]) || m.phase !== 'pret';
   Object.assign(m, { encours:null, quand:Date.now(), etat:etat, err:err, phase:'pret' });
   if(change) peindreChapitres();
@@ -581,8 +589,15 @@ async function scLaisser(){
   if(!perdu) return true;
   if(!await confirmerDansFeuille(scan.stocke ? 'Des corrections ne sont pas enregistrées' : 'Une découpe n\'est pas enregistrée',
     '« ' + scan.titre + ' » sera à refaire si tu continues.', 'Continuer', 'Annuler')) return false;
-  await new Promise(oui=>{ addEventListener('popstate', oui, { once:true }); setTimeout(oui, 450); });
+  await scReculPasse();
   return true;
+}
+function scReculPasse(){ return new Promise(oui=>{ addEventListener('popstate', oui, { once:true }); setTimeout(oui, 450); }); }
+/* Une feuille ouverte a posé une entrée d'historique. Avant de REMPLACER l'écran, il
+   faut la retirer : sinon c'est elle qu'on remplace, et l'écran d'avant reste dessous. */
+async function scFermerFeuille(){
+  if(!document.getElementById('sheet').classList.contains('show')) return;
+  closeSheet(); await scReculPasse();
 }
 async function scAjouter(type, fiche){
   if(scan.stocke){
@@ -593,6 +608,7 @@ async function scAjouter(type, fiche){
   ajoutPour = fiche ? { type:type, id:+fiche } : null;
   /* Depuis la fin d'un chapitre, le lecteur cède sa place : y revenir rouvrirait la
      première planche d'un chapitre fini. */
+  if(view === 'lecteur') await scFermerFeuille();
   if(view === 'lecteur') return go('decoupe', { from:params.from }, 'enter', { remplacer:true });
   go('decoupe', { from:view }, 'enter');
 }

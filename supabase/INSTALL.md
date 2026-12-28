@@ -62,6 +62,7 @@ Dans *SQL Editor*, exécuter les fichiers de `migrations/` **dans l'ordre**.
 | `020_pannes_visibles.sql` | **SPEC-12** — la sonde hebdomadaire et les deux règles qui disent une panne partielle |
 | `021_scans_acces.sql` | **SPEC-13 · lot B** — la liste des comptes qui ont accès aux chapitres de manga, vide au départ |
 | `022_scans_chapitres.sql` | **SPEC-13 · lot B** — les chapitres, le plafond réservé sous verrou, les limites du jour, le contrôle quotidien |
+| `023_scans_lecture.sql` | **SPEC-13 · lot C1** — où j'en suis dans chaque chapitre : la planche exacte et « lu », la lecture la plus récente gagne |
 
 > **Les trois dernières lignes manquaient à ce tableau** avant le 01/09/2026 :
 > `015` et `016` étaient passées en production sans y être inscrites. Une
@@ -322,7 +323,7 @@ psql -d essai -f supabase/tests/014_relais_ia.test.sql
 > deux moitiés — `anon` ne peut pas, `service_role` peut encore. Sans le rôle, ce
 > second cas est simplement sauté (avec un `NOTICE`).
 
-#### Les chapitres (`021`, `022`, `scans`, `supprimer-compte`)
+#### Les chapitres (`021` à `023`, `scans`, `supprimer-compte`)
 
 ```
 deno test -A supabase/functions/scans supabase/functions/supprimer-compte

@@ -45,7 +45,11 @@ function mgLecture(c){
   if(p && p.lu_maj > v.lu_maj){ v.lu = p.lu; v.lu_maj = p.lu_maj; }
   return v;
 }
+/* Les heures écrites par CET appareil : la base les renvoie, et ce ne sont pas celles
+   d'un autre. */
+const mgMiennes = new Set();
 function mgPoser(id, quoi){
+  if(quoi.maj) mgMiennes.add(id + ':' + quoi.maj);
   const l = mgAttente();
   l[id] = Object.assign(l[id] || {}, quoi);
   mgGarder();
@@ -214,9 +218,17 @@ function peindreChapitres(){
 function mgTete(){
   const m = mesChapitres, s = scEtatConnu();
   let h = cadreEnvoi();
-  if(m.err) h += '<div class="banner mgaerr" role="alert">'+esc(m.err)+' <button class="scnlien" onclick="chargerChapitres(true)">Réessayer</button></div>';
+  if(m.err && !s) h += '<div class="banner mgaerr" role="alert">'+esc(m.err)+' <button class="scnlien" onclick="chargerChapitres(true)">Réessayer</button></div>';
   if(!s) h += m.err ? '' : '<p class="small muted" role="status">Chargement…</p>';
-  else if(s.ecart > 0) h += '<div class="scnmot chpbloc" role="alert"><b>Les ajouts sont bloqués</b><span>Backblaze contient '+scMo(s.ecart)+' de plus que ce que l\'app a enregistré'+
+  return h;
+}
+/* SOUS la liste, jamais au-dessus : arrivé après coup, un bandeau pousserait les lignes
+   d'une hauteur entière, et on ouvrirait le chapitre d'à côté. */
+function mgPied(){
+  const m = mesChapitres, s = scEtatConnu();
+  let h = '';
+  if(m.err) h += '<div class="banner mgaerr" role="alert">'+esc(m.err)+' <button class="scnlien" onclick="chargerChapitres(true)">Réessayer</button></div>';
+  if(s.ecart > 0) h += '<div class="scnmot chpbloc" role="alert"><b>Les ajouts sont bloqués</b><span>Backblaze contient '+scMo(s.ecart)+' de plus que ce que l\'app a enregistré'+
       (s.fichiers ? ' : '+scPluriel(s.fichiers, 'fichier inconnu', 'fichiers inconnus') : '')+'. Tant que l\'écart dure, le plafond gratuit n\'est plus garanti. Tes chapitres restent lisibles.</span>'+
       '<div class="chpduo"><button class="btn ghost" onclick="scReverifier()">Revérifier</button>'+
       (s.fichiers ? '<button class="btn" onclick="scPurger('+(+s.fichiers)+')">Supprimer les fichiers en trop</button>' : '')+'</div></div>';
@@ -230,7 +242,7 @@ function corpsMangas(){
   if(!l.length) h += '<p class="small muted center mgavide">Aucun chapitre pour l\'instant. Ajoute un PDF : il est découpé en planches, et toi seul peux le lire.</p>';
   h += l.map(carteManga).join('');
   const pc = Math.min(100, 100 * s.pris / s.plafond), ici = lcBilan();
-  return h + '<button class="btn ghost block mgaajout" onclick="scAjouter()"'+(s.ecart > 0 ? ' disabled' : '')+'>Ajouter un chapitre</button>'+
+  return h + mgPied() + '<button class="btn ghost block mgaajout" onclick="scAjouter()"'+(s.ecart > 0 ? ' disabled' : '')+'>Ajouter un chapitre</button>'+
     '<div class="chpplace"><div><b>'+scMo(s.pris)+'</b><span>sur '+scMo(s.plafond)+'</span></div><div class="chpbarre'+(pc > 90 ? ' chpplein' : '')+'"><i style="width:'+pc.toFixed(1)+'%"></i></div>'+
     '<p class="small muted">Aujourd\'hui : '+scPluriel(s.jour ? s.jour.planches : 0, 'planche lue', 'planches lues')+' sur '+Number(s.maxPlanches).toLocaleString('fr-FR')+'</p>'+
     '<p class="small muted">Sur cet appareil : '+scPluriel(ici.n, 'chapitre', 'chapitres')+', '+scMo(ici.octets)+'</p></div>';
@@ -271,7 +283,7 @@ function corpsChapitres(){
   const s = scEtatConnu(), l = s ? s.chapitres.filter(c=> c.type === params.type && c.fiche === +params.fiche).sort((a, b)=> a.numero - b.numero) : [];
   let h = mgTete();
   if(!s) return h;
-  if(!l.length) return h + '<p class="small muted center mgavide">Aucun chapitre pour l\'instant.</p>'+
+  if(!l.length) return h + mgPied() + '<p class="small muted center mgavide">Aucun chapitre pour l\'instant.</p>'+
     '<button class="btn block" onclick="scAjouter(\''+escJs(params.type || '')+'\','+(+params.fiche || 0)+')">Ajouter un chapitre</button>';
   h += '<div class="mgatri"><span>'+mgResume(l.filter(c=> c.etat === 'pret'))+'</span><button class="scnlien" onclick="mgTrier()">'+(mgRecents() ? 'Plus récents d\'abord' : 'Depuis le début')+'</button></div>';
   const bouts = [];
@@ -284,7 +296,7 @@ function corpsChapitres(){
     }
     bouts.push(ligneChapitre(c));
   });
-  return h + (mgRecents() ? bouts.reverse() : bouts).join('');
+  return h + (mgRecents() ? bouts.reverse() : bouts).join('') + mgPied();
 }
 function ligneChapitre(c){
   const ici = envoiScan && envoiScan.id === c.id && scEnvoiActif(), v = mgLecture(c), n = esc(scNum(c.numero)), pret = c.etat === 'pret';

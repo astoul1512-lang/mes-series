@@ -59,8 +59,12 @@ async function ouvrir(nav, m, jeton, uid, journal, opts){
     const vers = /rpc\/scans_noter_lecture/.test(url) ? '/noter' : /functions\/v1\/scans/.test(url) ? '/scans' : '';
     if(!vers) return r.fulfill({ headers:cors, json:[] });
     if(vers === '/noter') t.notes++; else t.scans.push(JSON.parse(q.postData()));
-    const x = await fetch(m.u + vers, { method:'POST', headers:{ Authorization:q.headers().authorization }, body:q.postData() });
-    return r.fulfill({ status:x.status, headers:Object.assign({ 'content-type':'application/json' }, cors), body:await x.text() }).catch(()=>{});
+    /* `avant` peut répondre à la place du serveur, `apres` retarde sa réponse. */
+    const autre = t.avant && await t.avant(vers, q);
+    if(autre) return r.fulfill(Object.assign({ headers:cors }, autre)).catch(()=>{});
+    const x = await fetch(m.u + vers, { method:'POST', headers:{ Authorization:q.headers().authorization }, body:q.postData() }), corps = await x.text();
+    if(t.apres) await t.apres(vers, q);
+    return r.fulfill({ status:x.status, headers:Object.assign({ 'content-type':'application/json' }, cors), body:corps }).catch(()=>{});
   });
   await page.route(/backblazeb2\.com\//, async r=>{
     const q = r.request();
@@ -93,6 +97,7 @@ async function ouvrir(nav, m, jeton, uid, journal, opts){
   t.plein = ()=> page.waitForFunction(()=> lc && lcComplet(lc.id), null, { timeout:8000 });
   const cdp = await ctx.newCDPSession(page);
   const envoyer = (type, pts)=> cdp.send('Input.dispatchTouchEvent', { type, touchPoints:pts.map(([x, y], id)=> ({ x, y, id })) });
+  t.brut = envoyer;
   /* Un ou plusieurs doigts, d'un point à un autre. */
   t.doigts = async (de, a, ms)=>{
     await envoyer('touchStart', de);
@@ -336,9 +341,80 @@ async function sortie(nav, m, j){
   t.fin();
 }
 
+/* RELECTURE DU 28/12 — un cas par défaut trouvé par quelqu'un qui n'avait pas écrit
+   le code. Tous étaient rouges avant leur correction. */
+const pause = ms=> new Promise(f=> setTimeout(f, ms));
+const pose = page=> page.evaluate(()=> [!!document.querySelector('.souscran'), /[1-9]/.test(document.getElementById('app').style.transform.replace('3d', ''))]);
+async function releves(nav, m, j){
+  j.push('\n§8 — Relecture : gestes, curseur, retour');
+  await m.dire({ chapitres:[chap(1, { planches:PLANCHES }), chap(3), chap(5)] });
+  const t = await ouvrir(nav, m, 'oui', MOI, j); const { page } = t; await t.entrer(true); await t.serie();
+  /* La réponse arrive pendant que le doigt revient en arrière. */
+  t.apres = async (v, q)=>{ if(/"lire"/.test(q.postData())) await pause(1300); };
+  await page.evaluate(id=> lcOuvrir(id), uuid(30)); await pause(700);
+  await t.brut('touchStart', [[10, 420]]); for(let x = 20; x <= 120; x += 20){ await t.brut('touchMove', [[x, 420]]); await pause(20); }
+  await page.waitForFunction(()=> lc.phase === 'pret'); await pause(250);
+  for(let x = 140; x <= 320; x += 20){ await t.brut('touchMove', [[x, 420]]); await pause(10); } await t.brut('touchEnd', []); await pause(1100);
+  t.egal(await pose(page), [false, false], 'revenir pendant « Ouverture… » ne laisse pas l\'écran à moitié glissé'); t.apres = null;
+  await t.va('profile'); await t.serie(); await page.evaluate(id=> lcOuvrir(id), uuid(30)); await t.lit(0); await t.plein();
+  await t.brut('touchStart', [[20, 420]]); for(const x of [28, 34, 40]){ await t.brut('touchMove', [[x, 420]]); await pause(20); }
+  await t.brut('touchStart', [[40, 420], [200, 420]]); for(let k = 1; k <= 5; k++){ await t.brut('touchMove', [[40 - k * 4, 420], [200 + k * 20, 420]]); await pause(20); } await t.brut('touchEnd', []); await pause(900);
+  t.egal([await pose(page), await t.vue()], [[false, false], 'lecteur'], 'un second doigt pendant le retour l\'annule proprement');
+  /* Le trou annoncé DANS le lecteur, puis le retour. */
+  await page.evaluate(()=>{ lcAller(0); lc.barres = true; lcBarres(); });
+  await page.locator('[aria-label="Chapitre suivant"]').click(); await pause(400);
+  t.ok(/Il te manque le chapitre 4/.test(await t.texte('#sheetin')), 'le bouton « chapitre suivant » annonce aussi le trou');
+  await t.bouton('#sheetin', 'Lire le chapitre').click(); await page.waitForFunction(id=> lc && lc.id === id, uuid(50)); await t.lit(0);
+  await page.evaluate(()=> goBack()); await pause(1100);
+  t.egal(await t.vue(), 'chapitres', 'le retour rend la liste, pas le chapitre d\'avant');
+  /* Le curseur tenu pendant que les planches arrivent. */
+  t.b2 = 0; t.lent = 600; await page.evaluate(id=> lcOuvrir(id), uuid(10)); await t.lit(0);
+  const b = await page.locator('#lctcurseur').boundingBox(), y = b.y + b.height / 2, x = v=> b.x + 8 + (b.width - 16) * (v - 1) / 11;
+  await page.mouse.move(x(1), y); await page.mouse.down(); await page.mouse.move(x(9), y, { steps:5 }); await pause(900); await page.mouse.up(); await pause(300);
+  t.egal((await t.ou())[1], 8, 'le curseur tenu ne revient pas en arrière quand une planche arrive');
+  /* Quitter puis rouvrir pendant que le chapitre arrive encore. */
+  await page.evaluate(()=> goBack()); await pause(700); await page.evaluate(id=> lcOuvrir(id), uuid(10)); await t.lit(8); await t.plein();
+  t.egal(t.b2, 12, 'rouvrir un chapitre en route ne le télécharge et ne le compte pas deux fois');
+  t.fin();
+}
+async function relevesServeur(nav, m, j){
+  j.push('\n§9 — Relecture : réponses en retard, pannes, place');
+  await m.dire({ chapitres:[chap(1, { planches:PLANCHES }), chap(2), chap(3)] });
+  const t = await ouvrir(nav, m, 'oui', MOI, j); const { page } = t; await t.entrer(true); await t.serie();
+  await page.evaluate(id=> lcOuvrir(id), uuid(20)); await t.lit(0); await t.plein(); await pause(200);
+  await t.tape(350, 420); await t.tape(350, 420);
+  /* Un seul appareil : sa propre lecture lui revient par la liste avant l'accusé. */
+  t.apres = async v=> pause(v === '/noter' ? 1300 : 400);
+  await page.evaluate(()=>{ mgEnvoyer(); }); await pause(120); await page.evaluate(()=>{ lcRevenu(); }); await t.tape(350, 420, 900);
+  t.ok(!await page.locator('#lctailleurs').isVisible(), 'sa propre lecture n\'est jamais « lue sur un autre appareil »');
+  await pause(700);
+  /* La liste partie avant l'envoi revient après lui. */
+  await page.evaluate(()=>{ mesChapitres.quand = 0; });
+  t.apres = async (v, q)=>{ if(/"etat"/.test(q.postData())) await pause(700); }; t.avant = async v=>{ if(v === '/noter') await pause(150); };
+  await page.evaluate(()=> goBack()); await pause(1500); t.apres = t.avant = null;
+  t.ok(/Planche 4 sur 6/.test(await t.texte('#chpcorps')), 'une liste en retard n\'efface pas la planche lue');
+  /* Une panne, liste déjà à l'écran. */
+  const hauts = ()=> page.evaluate(()=> [...document.querySelectorAll('.chpligne')].map(e=> Math.round(e.getBoundingClientRect().top))), h = await hauts();
+  t.avant = async ()=> ({ status:502, json:{ erreur:'delai' } }); await page.evaluate(()=> chargerChapitres(true)); await pause(200);
+  t.egal(await hauts(), h, 'une panne ne pousse pas la liste sous le doigt'); t.ok(/met trop de temps/.test(await t.texte('#chpcorps')), 'mais elle se lit');
+  /* Un chapitre entier ici, corrigé ailleurs, serveur en panne. */
+  await page.evaluate(id=>{ lcIndex()[id].maj = 0; }, uuid(20)); await page.evaluate(id=> lcOuvrir(id), uuid(20)); await t.lit(3);
+  t.ok(true, 'un chapitre présent s\'ouvre même si le serveur est en panne');
+  t.egal(await page.evaluate(id=> lcIndex()[id].maj, uuid(20)), 0, 'et sa correction sera redemandée la prochaine fois');
+  await t.tape(350, 420); await page.evaluate(()=> goBack()); await pause(900);
+  await page.evaluate(()=> confirmerDeconnexion()); await page.waitForSelector('#sheet.show'); await pause(300);
+  t.ok(/pas encore envoyée/.test(await t.texte('#sheetin')), 'se déconnecter avec une lecture non envoyée : prévenu, même « en ligne »');
+  await page.evaluate(()=> closeSheet()); await pause(500); t.avant = null;
+  /* Évincé pendant qu'il arrive. */
+  t.lent = 700; await page.evaluate(id=> lcOuvrir(id), uuid(10)); await t.lit(0); await page.evaluate(id=>{ lcIndex()[id].octets = 299.99e6; }, uuid(10));
+  await page.evaluate(id=> lcOuvrir(id), uuid(30)); await t.lit(0); await t.plein(); await pause(2600);
+  t.egal(await page.evaluate(async id=> (await (await caches.open('scans-lecture')).keys()).filter(r=> r.url.includes(id)).length, uuid(10)), 0, 'un chapitre évincé pendant son arrivée ne laisse aucune image hors compte');
+  t.fin();
+}
+
 (async ()=>{
   if(CAPTURES) fs.mkdirSync(CAPTURES, { recursive:true });
-  const nav = await chromium.launch(), port = 20000 + process.pid % 20000, l = [autre, trouver, gestes, fins, reprise, limites, sortie];
+  const nav = await chromium.launch(), port = 20000 + process.pid % 20000, l = [autre, trouver, gestes, fins, reprise, limites, sortie, releves, relevesServeur];
   await dessiner(nav);
   let soucis = 0;
   await Promise.all(l.map(async (f, i)=>{
