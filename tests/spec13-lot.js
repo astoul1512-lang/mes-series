@@ -87,7 +87,8 @@ async function ouvrir(nav, m, ctx){
   page.texte = s=> page.locator(s || '#lotcorps').innerText();
   page.photo = async (nom, tout)=>{ if(CAPTURES){ await page.waitForTimeout(400); await page.screenshot({ path:path.join(CAPTURES, nom + '.png'), fullPage:!!tout }); } };
   page.lancer = async ()=>{ await page.locator('#lotgo').click(); };
-  page.finir = (ms)=> page.waitForFunction(()=> loLot && loLot.phase === 'fini' && !loLot.actif, null, { timeout:ms || 40000 });
+  /* Fini, liste relue ET écran repeint : entre les deux, il dit encore l'état d'avant. */
+  page.finir = async ()=>{ await page.waitForFunction(()=> loLot && loLot.phase === 'fini' && !loLot.actif && !mesChapitres.encours, null, { timeout:40000 }); await page.waitForTimeout(80); };
   page.pause = cause=> page.waitForFunction(c=> loLot && !loLot.actif && loLot.pause && loLot.pause.cause === c, cause, { timeout:20000 });
   await page.entrer();
   return page;
@@ -318,7 +319,7 @@ async function fins(nav, m){
 
   dire('\n§13 — Pause, mémoire, envoi à l\'unité');
   await m.dire({ vide:1 }); await page.entrer(); await page.aller(); await page.donner([1, 2, 3, 4, 5, 6, 7].map(n=> pdf(n)));
-  page.lent = 120; await page.lancer(); await page.waitForFunction(()=> loLot.faits >= 1);
+  page.lent = 600; await page.lancer(); await page.waitForFunction(()=> loLot.faits >= 1);
   const prets = await page.evaluate(async ()=>{ let max = 0; for(let i = 0; i < 25; i++){ max = Math.max(max, loLot.items.filter(x=> x.prep).length); await new Promise(f=> setTimeout(f, 40)); } return max; });
   ok(prets <= 2, 'jamais plus de deux chapitres en mémoire (' + prets + ')');
   await bouton(page, '#lotcorps', 'Pause').click(); await page.pause('moi');

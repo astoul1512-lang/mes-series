@@ -3328,9 +3328,6 @@ body.rphnette .rphrase{background:#15171e}
   .chpaff{flex:none;width:36px;height:54px;border-radius:5px;overflow:hidden;font-size:0}
 
   /* ===== SPEC-13 lot D1 — l'ajout en lot (app-21). Préfixe `lot`. ===== */
-  /* 898 lignes d'un coup : le navigateur ne met en page que celles qu'on voit. La
-     hauteur annoncée est celle d'une ligne, pour que le défilement retombe juste. */
-  .chpligne{content-visibility:auto;contain-intrinsic-size:auto 72px}
   .lotouvre{min-height:46px;margin-top:10px}
   .lotchoix{display:flex;align-items:center;justify-content:space-between;gap:16px;width:100%;min-height:58px;margin-bottom:10px;padding:10px 16px;
     background:var(--surface);border:1px solid var(--line);border-radius:14px;text-align:left}
@@ -3388,7 +3385,10 @@ body.rphnette .rphrase{background:#15171e}
   body .btn.mgacalme{background:rgba(91,155,255,.14);background-image:none;box-shadow:none;color:#a9c9ff;border:1px solid rgba(91,155,255,.38)}
   .mgaajout{min-height:46px;margin-top:16px}
   .mgatri{display:flex;justify-content:space-between;align-items:center;margin:-6px 0 6px;font-size:13.5px;color:var(--muted)}
-  .chpligne{display:flex;align-items:center;gap:4px;padding:10px 4px 10px 10px;margin-bottom:10px}
+  /* 898 lignes d'un coup : le navigateur ne met en page que celles qu'on voit. La
+     hauteur annoncée est celle d'une ligne, pour que le défilement retombe juste. */
+  .chpligne{display:flex;align-items:center;gap:4px;padding:10px 4px 10px 10px;margin-bottom:10px;
+    content-visibility:auto;contain-intrinsic-size:auto 72px}
   .mgavig{flex:none;width:52px;height:72px;border-radius:7px;overflow:hidden;display:grid;place-items:center;
     background:var(--surface2);color:var(--muted);font-size:14px;font-weight:750}
   .mgavig img{width:100%;height:100%;object-fit:cover;object-position:top}
