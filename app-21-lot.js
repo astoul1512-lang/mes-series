@@ -32,6 +32,8 @@
 const LO_REGLES = {
   attente:15000, attenteMax:120000,   // avant de réessayer seul, doublée à chaque fois
   essais:3,                           // échecs d'un chapitre avant de le mettre en erreur
+  lent:600000, tours:6,               // panne générale : un essai toutes les dix minutes ; et par chapitre, pas plus
+  sondes:4,                           // coupures sur le même chapitre avant de vérifier que c'est bien le réseau
   bouquet:25,                         // la liste n'est redemandée que tous les 25 chapitres
   listes:2000, parChapitre:9,         // la limite du jour, et le pire cas d'un chapitre (scPousser)
   frais:180000, fraisEnvoi:900000,    // « à l'instant, ailleurs » : chapitre prêt, envoi ouvert
@@ -49,6 +51,11 @@ function loVivant(l){ return loLot === l; }
 function loTourne(){ return !!loLot && loLot.actif; }
 /* Le lot a commencé et n'est pas fini, même en pause : fermer l'onglet le coupe. */
 function loEnCours(){ return !!loLot && loLot.phase === 'marche'; }
+function loEnvoie(id){ return !!loLot && !!loLot.envoi && loLot.envoi.id === id; }
+function loRegarde(){ return !!loLot && !!loLot.regarde; }
+/* Le Mac doit rester éveillé tant que quelque chose repartira seul : pendant une attente
+   de quinze secondes aussi, sinon il s'endort dessus. */
+function loVeilleUtile(){ return !!loLot && (loLot.actif || !!(loLot.pause && loLot.pause.a)); }
 function loOublier(){
   loArreterMinuteur(); loLacherVeille();
   if(loLot && loLot.ouvrier) loLot.ouvrier.fermer();
@@ -61,12 +68,10 @@ function loOublier(){
 function loCompte(l, etat){ return l.items.filter(x=> x.etat === etat).length; }
 function loTries(l, etat){ return l.items.filter(x=> x.etat === etat); }
 
-/* Le titre dans les noms de fichiers ressemble-t-il à la série choisie ? Même règle
-   que les propositions d'app-18 : égal, ou l'un contenu dans l'autre. */
-function loMemeTitre(titre, serie){
-  const a = scSerre(titre), b = scSerre(serie);
-  return !!a && !!b && (a === b || (a.length > 3 && b.length > 3 && (a.indexOf(b) >= 0 || b.indexOf(a) >= 0)));
-}
+/* Le titre des fichiers est-il celui de la série choisie ? ÉGAL, accents et ponctuation
+   à part. « Contenu dans » ne suffit pas : une suite porte le nom de l'original. Une
+   question de trop coûte un geste, un manga entier mal rangé coûte une soirée. */
+function loMemeTitre(titre, serie){ const a = scSerre(titre); return !!a && a === scSerre(serie); }
 /* DE LA LISTE DE FICHIERS À LA FILE, sans en ouvrir un seul. Pur : `connus` est la
    liste du serveur. Le premier fichier d'un numéro gagne, les suivants sont écartés
    et DITS. */
@@ -109,7 +114,7 @@ function loRecalculer(){
 function loChoisirFichiers(){ const f = document.getElementById('lotfic'); if(f){ f.value = ''; f.click(); } }
 function loFichiers(champ){
   const l = Array.from(champ.files || []);
-  if(!l.length || !loLot || loLot.phase !== 'choix') return;
+  if(!l.length || !loLot || loLot.phase !== 'choix' || loLot.lance) return;
   loLot.fichiers = l; loLot.err = '';
   if(!loLot.serie){
     const p = scPropositions(scTitre(l[0].name))[0];
@@ -128,11 +133,12 @@ function loOuvrirSeries(){
     'aria-label="Chercher dans ta bibliothèque" oninput="document.getElementById(\'lotseries\').innerHTML=loSeries(this.value)"><div id="lotseries">'+loSeries('')+'</div>');
 }
 function loPrendreSerie(type, id){
-  if(!loLot || loLot.phase !== 'choix' || !scFiche(type, id)) return;
+  if(!loLot || loLot.phase !== 'choix' || loLot.lance || !scFiche(type, id)) return;
   loLot.serie = { type:type, id:id, nom:scNomFiche(type, id) };
   closeSheet(); loRecalculer(); loPeindre();
 }
 function loEcarterEtrangers(){
+  if(loLot.lance) return;
   const noms = loLot.etrangers.map(x=> x.nom);
   loLot.fichiers = loLot.fichiers.filter(f=> noms.indexOf(f.name) < 0);
   loRecalculer(); loPeindre();
@@ -153,7 +159,7 @@ function loCorpsChoix(){
     loLigne('Déjà en ligne', deja ? scPluriel(deja, 'chapitre laissé', 'chapitres laissés') : 'aucun')+
     (l.ecartes.length ? loLigne('Fichiers écartés', String(l.ecartes.length), 'doute') : '')+
     loLigne('Poids estimé', 'environ ' + scMo(poids))+loLigne('Place restante', scMo(reste), poids > reste ? 'doute' : '')+'</div>';
-  if(l.etrangers.length) h += '<div class="scnmot" role="alert"><b>'+scPluriel(l.etrangers.length, 'fichier ne ressemble', 'fichiers ne ressemblent')+' pas à « '+esc(l.serie.nom)+' »</b>'+
+  if(l.etrangers.length) h += '<div class="scnmot" role="alert"><b>'+scPluriel(l.etrangers.length, 'fichier porte', 'fichiers portent')+' un autre titre que « '+esc(l.serie.nom)+' »</b>'+
     '<span>Par exemple : '+esc(l.etrangers[0].nom)+'</span>'+(l.etrangers.length < l.items.length ? '<button class="scnlien" onclick="loEcarterEtrangers()">Les écarter</button>' : '')+'</div>';
   if(poids > reste) h += '<div class="scnmot"><b>Tout ne tiendra sans doute pas</b><span>L\'envoi s\'arrêtera proprement quand la place sera prise.</span></div>';
   if(s.ecart > 0) h += '<div class="scnmot scnrefus"><b>Les ajouts sont bloqués</b><span>« Mes mangas » dit pourquoi et comment débloquer.</span></div>';
@@ -182,9 +188,12 @@ function loPlages(l){
    l'instant et que cet appareil n'a pas envoyé. */
 function loFrais(chapitres){
   const miens = scMiens(), t = Date.now();
-  return chapitres.filter(c=> miens.indexOf(c.id) < 0 && c.maj &&
+  return chapitres.filter(c=> miens.indexOf(c.id) < 0 && !loFlou(c) && c.maj &&
     (c.etat === 'envoi' ? t - c.maj < LO_REGLES.fraisEnvoi : c.etat === 'pret' && t - c.maj < LO_REGLES.frais));
 }
+/* Un chapitre de CE lot dont la réponse s'est perdue : le serveur l'a peut-être réservé
+   sans qu'on connaisse son numéro d'envoi. Ce n'est pas un autre appareil. */
+function loFlou(c){ const l = loLot; return !!l && !!l.serie && c.type === l.serie.type && c.fiche === l.serie.id && l.items.some(x=> x.flou && x.n === c.numero); }
 const LO_AILLEURS = 'Un autre appareil vient d\'envoyer ou de corriger un chapitre. Un seul envoi à la fois : arrête l\'autre, ou attends quelques minutes.';
 
 async function loLancer(){
@@ -208,16 +217,23 @@ async function loLancer(){
   /* Le choix de la série se retient, comme pour un chapitre seul. */
   const c = scSeries(); c[scSerre(scTitre(loTries(l, 'attente')[0].nom))] = l.serie.type + ':' + l.serie.id;
   try{ localStorage.setItem(SC_SERIES, JSON.stringify(c)); }catch(e){}
-  Object.assign(l, { phase:'marche', lance:false, debut:Date.now(), duree:0, lus:0, faits:0, envoyes:0, depuis:0, suite:0, coupures:0, ouvrier:scOuvrier(), chaine:Promise.resolve(),
+  Object.assign(l, { phase:'marche', lance:false, debut:Date.now(), duree:0, lus:0, faits:0, envoyes:0, depuis:0, suite:[], illisibles:[], coupures:0, ouvrier:scOuvrier(), chaine:Promise.resolve(),
     connus:new Set(s.chapitres.map(x=> x.id)), fichiers:[] });
+  /* Le bandeau d'une version déjà arrivée porte « Recharger » : il reviendra à la fin. */
+  const b = document.getElementById('majbandeau');
+  if(b){ b.remove(); loMajAttend = true; }
   loNoterBilan(l); render(); window.scrollTo(0, 0);
   loMarcher(l);
 }
 
 /* ============================ 3. La file ============================ */
 
-function loSuivant(l){ return l.items.find(x=> x.etat === 'attente'); }
+/* Un chapitre déjà préparé passe d'abord : c'est ce qui tient la mémoire à deux. */
+function loSuivant(l){ return l.items.find(x=> x.etat === 'attente' && x.prep) || l.items.find(x=> x.etat === 'attente'); }
+const LO_PAUSE = 'Rien n\'est perdu. Tu peux reprendre quand tu veux.';
 function loPauser(l, cause, texte, dans){
+  /* Une pause demandée l'emporte sur une coupure : sinon l'envoi repartirait seul. */
+  if(l.pauseDemandee && dans){ cause = 'moi'; texte = LO_PAUSE; dans = 0; }
   l.pause = { cause:cause, texte:texte, a:dans ? Date.now() + dans : 0 };
   l.pauseDemandee = false;
 }
@@ -238,10 +254,12 @@ async function loMarcher(l){
     });
   }catch(e){ console.error('[lot]', e); loPauser(l, 'imprevu', 'Un imprévu a arrêté l\'envoi.'); }
   if(loLot !== l) return;
-  l.actif = false; l.cours = null; l.duree += Date.now() - l.t0; loLacherVeille();
-  if(l.pauseDemandee && !l.pause) loPauser(l, 'moi', 'Rien n\'est perdu. Tu peux reprendre quand tu veux.');
+  l.actif = false; l.cours = null; l.duree += Date.now() - l.t0;
+  if(l.pauseDemandee && !l.pause) loPauser(l, 'moi', LO_PAUSE);
   if(!l.pause && !loSuivant(l)) await loFinir(l);
   else if(!l.pause) return loMarcher(l);
+  if(loLot !== l) return;
+  if(!loVeilleUtile()) loLacherVeille();
   loNoterBilan(l); scGarderEtat(); loPeindre(); loPeindreMini(); loArmer(l);
 }
 
@@ -257,9 +275,12 @@ async function loUn(l, it){
   if(!signedIn() || db.auth.uid !== l.uid){ loPauserSession(l); return false; }
   it.etat = 'cours'; l.cours = it; it.etape = 'preparer'; loPeindreCarte(); loPeindreMini();
   try{
-    if(l.depuis >= LO_REGLES.bouquet || l.revoir) await loRegarder(l);
+    /* Toujours le même chapitre qui coupe : si le serveur répond par ailleurs, ce n'est
+       pas le réseau. Un dernier essai, et les autres passent. */
+    if(l.depuis >= LO_REGLES.bouquet || l.revoir || it.coupures >= LO_REGLES.sondes){ await loRegarder(l); if(loLot !== l) return false; it.sonde = it.coupures >= LO_REGLES.sondes; }
     const p = await loPreparer(l, it);
     if(loLot !== l) return false;
+    l.illisibles = [];
     if(p.doute){ it.etat = 'verif'; it.raison = p.doute; it.prep = null; l.lus += it.o; loNoterBilan(l); loPeindre(); return true; }
     /* Le suivant se prépare pendant que celui-ci part. Un seul d'avance. */
     const s = loSuivant(l);
@@ -268,8 +289,8 @@ async function loUn(l, it){
     const octets = p.pretes.reduce((n, x)=> n + x.o, 0);
     await scReserverEtPousser(e);
     if(loLot !== l) return false;
-    it.etat = 'fait'; it.prep = null; it.f = null; it.nb = e.total;
-    l.faits++; l.depuis++; l.envoyes += octets; l.lus += it.o; l.suite = 0; l.coupures = 0;
+    it.etat = 'fait'; it.prep = null; it.f = null; it.nb = e.total; it.flou = false;
+    l.faits++; l.depuis++; l.envoyes += octets; l.lus += it.o; l.suite = []; l.coupures = 0;
     if(l.faits === 1) l.revoir = true;
     scInscrire(e, octets);
     loNoterBilan(l); loPeindreCarte(); loPeindreMini();
@@ -284,11 +305,12 @@ async function loUn(l, it){
    chapitres inconnus apparus entre-temps : un autre lot tourne ailleurs. Un seul peut
    être un ajout à l'unité depuis le téléphone. */
 async function loRegarder(l){
-  await chargerChapitres(true);
+  l.regarde = true;
+  try{ await chargerChapitres(true); }finally{ l.regarde = false; }
   if(loLot !== l) return;
   if(mesChapitres.err) throw scErreur('reseau', mesChapitres.err);
   l.depuis = 0; l.revoir = false;
-  const s = scEtatConnu(), miens = scMiens(), neufs = s.chapitres.filter(c=> !l.connus.has(c.id) && miens.indexOf(c.id) < 0);
+  const s = scEtatConnu(), miens = scMiens(), neufs = s.chapitres.filter(c=> !l.connus.has(c.id) && miens.indexOf(c.id) < 0 && !loFlou(c));
   s.chapitres.forEach(c=> l.connus.add(c.id));
   if(neufs.length > 1) throw scErreur('ailleurs', LO_AILLEURS);
 }
@@ -344,21 +366,46 @@ function loPauserSession(l){ loPauser(l, 'session', 'Ta connexion a expiré. Rec
 function loEchec(l, it, x){
   const refus = x.refus, st = x.statut;
   it.etat = 'attente'; it.raison = '';
-  if(x.code === 'reseau'){ it.flou = true; loPauser(l, 'reseau', x.message + ' L\'envoi reprendra seul.', loAttente(l)); return false; }
+  /* Pas de réponse, ou une panne APRÈS la réservation : le chapitre est peut-être ouvert. */
+  if(l.envoi && (x.code === 'reseau' || st >= 500)) it.flou = true;
+  if(x.code === 'reseau'){
+    if(l.envoi) it.coupures = (it.coupures || 0) + 1;
+    if(it.sonde){ loRater(l, it, 'La connexion coupe à chaque essai sur ce chapitre, alors qu\'elle marche pour le reste.'); return true; }
+    loPauser(l, 'reseau', x.message + ' L\'envoi reprendra seul.', loAttente(l)); return false;
+  }
   if(st === 401){ loPauserSession(l); return false; }
   if(refus === 'plein' || refus === 'bloque'){ loPauser(l, refus, x.message); l.revoir = true; return false; }
-  if(x.code === 'ailleurs'){ loPauser(l, 'ailleurs', x.message); return false; }
-  if(refus === 'doublon' && x.corps.etat === 'pret'){ it.etat = 'deja'; it.prep = null; l.lus += it.o; return true; }
+  if(x.code === 'ailleurs'){ loPauser(l, 'ailleurs', LO_AILLEURS + ' Celui-ci reprendra seul ensuite.', LO_REGLES.frais); return false; }
+  if(refus === 'doublon' && x.corps.etat === 'pret'){
+    /* Déjà en ligne : par nous, si c'est la confirmation qui s'était perdue. */
+    it.etat = it.flou ? 'fait' : 'deja'; it.prep = null; l.lus += it.o; l.revoir = true;
+    if(it.flou) l.faits++;
+    return true;
+  }
   if(['envoi', 'delai', 'encodeur'].indexOf(x.code) >= 0 || st >= 500 || st === 429){
     if(++it.essais < LO_REGLES.essais){ loPauser(l, 'panne', x.message + ' L\'app va réessayer.', loAttente(l)); return false; }
-    loRater(l, it, x.message);
-    /* Trois chapitres de suite : ce n'est plus la faute des chapitres. */
-    if(++l.suite >= 3){ loPauser(l, 'panne', 'Trois chapitres de suite n\'ont pas pu partir. Vérifie ta connexion, puis reprends.'); return false; }
+    loRater(l, it, x.message); l.suite.push(it);
+    /* Trois chapitres de suite : ce n'est plus la faute des chapitres. Ils retournent en
+       file, derrière les autres, et l'app réessaie lentement. */
+    if(l.suite.length >= 3){ loRemettre(l, 'suite'); loPauser(l, 'panne', 'Trois chapitres de suite n\'ont pas pu partir. L\'app réessaie toutes les dix minutes.', LO_REGLES.lent); return false; }
     return true;
   }
   if(!x.code) console.error('[lot]', x);
   loRater(l, it, x.code ? x.message : 'Un imprévu a arrêté ce chapitre.');
+  /* Un disque débranché rend TOUS les fichiers illisibles : inutile de les condamner un à un. */
+  if(x.code === 'fichier'){
+    l.illisibles.push(it);
+    if(l.illisibles.length >= 3){ loRemettre(l, 'illisibles'); loPauser(l, 'fichier', 'Trois fichiers de suite sont illisibles. Rebranche le disque puis reprends. S\'ils ont été déplacés, arrête et rechoisis-les.'); return false; }
+  }
   return true;
+}
+function loRemettre(l, quoi){
+  l[quoi].forEach(x=>{
+    if((x.tours = (x.tours || 0) + 1) > LO_REGLES.tours) return;
+    x.etat = 'attente'; x.raison = ''; x.essais = 0; l.lus -= x.o;
+    l.items.splice(l.items.indexOf(x), 1); l.items.push(x);
+  });
+  l[quoi] = []; loPeindre();
 }
 function loRater(l, it, texte){ it.etat = 'erreur'; it.raison = texte; it.prep = null; l.lus += it.o; loNoterBilan(l); loPeindre(); }
 
@@ -373,18 +420,30 @@ async function loFinir(l){
 
 /* ============================ 4. Pause, reprise, relance ============================ */
 
+/* L'app allait repartir seule : non, on reste arrêté. */
+function loRester(){
+  const l = loLot;
+  if(!l || l.actif || !l.pause) return;
+  loArreterMinuteur(); loPauser(l, 'moi', LO_PAUSE); loLacherVeille(); loPeindre(); loPeindreMini();
+}
+/* La file ne peut pas repartir tout de suite : elle attend, et l'écran le dit. */
+function loPatienter(l, session){
+  l.phase = 'marche'; l.pauseDemandee = false;
+  if(session) loPauserSession(l); else loPauser(l, 'attend', 'Un autre envoi est en cours. Celui-ci partira juste après.', 5000);
+  loNoterBilan(l); loPeindre(); loPeindreMini(); loArmer(l);
+}
 function loDemanderPause(){ if(loLot && loLot.actif){ loLot.pauseDemandee = true; loPeindre(); } }
 async function loReprendre(){
   const l = loLot;
   if(!l || l.phase === 'choix') return;
   if(l.actif){ l.pauseDemandee = false; return loPeindre(); }
-  if(scEnvoiActif()) return toast('Un envoi est déjà en cours');
-  if(!signedIn() || db.auth.uid !== l.uid) return loArmer(l);
+  if(scEnvoiActif()) return loPatienter(l);
+  if(!signedIn() || db.auth.uid !== l.uid) return loPatienter(l, true);
   if(l.pause && l.pause.cause === 'ailleurs'){
     await chargerChapitres(true);
     if(loLot !== l || l.actif) return;
     const s = scEtatConnu();
-    if(mesChapitres.err || loFrais(s.chapitres).length) return toast('L\'autre envoi n\'est pas encore arrêté');
+    if(mesChapitres.err || loFrais(s.chapitres).length){ toast('L\'autre envoi n\'est pas encore arrêté'); l.pause.a = Date.now() + LO_REGLES.frais; return loArmer(l); }
     s.chapitres.forEach(c=> l.connus.add(c.id));
   }
   return loMarcher(l);
@@ -399,7 +458,7 @@ function loArmer(l){
     if(loLot !== l || l.actif || !l.pause) return;
     if(Date.now() < l.pause.a) return loArmer(l);
     if(!signedIn() || db.auth.uid !== l.uid || scEnvoiActif()){ l.pause.a = Date.now() + 5000; return loArmer(l); }
-    loMarcher(l);
+    loReprendre();
   }, Math.max(50, Math.min(l.pause.a - Date.now(), LO_REGLES.battement)));
 }
 addEventListener('online', ()=>{ const p = loLot && loLot.pause; if(p && p.a && ['reseau', 'panne'].indexOf(p.cause) >= 0){ p.a = Date.now(); loArmer(loLot); } });
@@ -407,8 +466,8 @@ addEventListener('online', ()=>{ const p = loLot && loLot.pause; if(p && p.a && 
 function loRelancer(n){
   const l = loLot;
   if(!l) return;
-  loTries(l, 'erreur').filter(x=> n === undefined || x.n === n).forEach(x=>{ x.etat = 'attente'; x.raison = ''; x.essais = 0; x.prep = null; l.lus -= x.o; });
-  l.suite = 0; loPeindre();
+  loTries(l, 'erreur').filter(x=> n === undefined || x.n === n).forEach(x=>{ x.etat = 'attente'; x.raison = ''; x.essais = x.coupures = x.tours = 0; x.sonde = false; x.prep = null; l.lus -= x.o; });
+  l.suite = []; l.illisibles = []; loPeindre();
   if(!l.actif) loReprendre();
 }
 /* Abandonner la file. Ce qui est en ligne y reste. */
@@ -428,10 +487,10 @@ async function loAbandonner(){
 let loGarde = null;
 async function loPrendreVeille(){
   if(loGarde || !navigator.wakeLock) return;
-  try{ const g = await navigator.wakeLock.request('screen'); if(loTourne() && !loGarde){ loGarde = g; g.addEventListener('release', ()=>{ if(loGarde === g) loGarde = null; }); } else g.release(); }catch(e){}
+  try{ const g = await navigator.wakeLock.request('screen'); if(loVeilleUtile() && !loGarde){ loGarde = g; g.addEventListener('release', ()=>{ if(loGarde === g) loGarde = null; }); } else g.release(); }catch(e){}
 }
 function loLacherVeille(){ if(loGarde){ loGarde.release().catch(()=>{}); loGarde = null; } }
-document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState === 'visible' && loTourne()) loPrendreVeille(); });
+document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState === 'visible' && loVeilleUtile()) loPrendreVeille(); });
 /* FERMER PAR ERREUR. Le navigateur pose la question avec ses propres mots. En pause
    aussi : la file vit dans cet onglet. */
 addEventListener('beforeunload', e=>{ if(loEnCours()){ e.preventDefault(); e.returnValue = ''; } });
@@ -488,11 +547,12 @@ function loCorpsFile(){
   const l = loLot, fini = l.phase === 'fini', verif = loTries(l, 'verif'), rates = loTries(l, 'erreur');
   let h = '<div class="chpcarte lotcarte" id="lotcarte">'+loCarte()+'</div>';
   if(l.pause) h += '<div class="scnmot'+(l.pause.a || l.pause.cause === 'moi' ? '' : ' scnrefus')+'" role="alert"><b>'+
-    ({ moi:'En pause', reseau:'Connexion coupée', session:'Reconnecte-toi', plein:'Plus assez de place', bloque:'Ajouts bloqués', listes:'Limite du jour atteinte',
+    ({ moi:'En pause', reseau:'Connexion coupée', session:'Reconnecte-toi', plein:'Plus assez de place', bloque:'Ajouts bloqués', listes:'Limite du jour atteinte', fichier:'Fichiers illisibles', attend:'En attente',
       ailleurs:'Un autre appareil envoie', onglet:'Déjà ouvert ailleurs' }[l.pause.cause] || 'Envoi arrêté')+'</b><span>'+esc(l.pause.texte)+'</span></div>';
   if(!fini) h += '<div class="chpduo"><button class="btn ghost" onclick="loAbandonner()">Arrêter</button>'+
     (l.pause ? '<button class="btn" onclick="loReprendre()">Reprendre</button>' : l.pauseDemandee ? '<button class="btn" onclick="loReprendre()">Continuer</button>'
-      : '<button class="btn" onclick="loDemanderPause()">Pause</button>')+'</div>';
+      : '<button class="btn" onclick="loDemanderPause()">Pause</button>')+'</div>'+
+    (l.pause && l.pause.a ? '<button class="scnlien lotrester" onclick="loRester()">Rester en pause</button>' : '');
   if(verif.length) h += '<div class="scntitre lottitre">À vérifier</div>'+verif.map(x=> loFiche(x, 'loVerifier', 'Vérifier')).join('');
   if(rates.length) h += '<div class="scntitre lottitre">En erreur</div>'+rates.map(x=> loFiche(x, 'loRelancer', 'Relancer')).join('')+
     (rates.length > 1 ? '<button class="btn ghost block" onclick="loRelancer()">Tout relancer</button>' : '');

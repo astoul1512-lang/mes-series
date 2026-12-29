@@ -141,8 +141,7 @@ function scListes(){
 }
 function scNoterListes(q){
   const s = scEtatConnu(), partis = s ? s.chapitres.filter(c=> c.etat === 'suppression').length : 0;
-  const c = q.action === 'corriger' && scChapitre(q.id), ote = c ? Math.max(0, c.nb - q.ordre.reduce((k, g)=> k + g.length, 0)) : 20;
-  const n = { confirmer:1, reprendre:1, supprimer:2, corriger:2 * Math.min(20, ote), etat:2 * Math.min(20, partis), controler:3 * scPages(), purger:6 * scPages() }[q.action] || 0;
+  const n = { confirmer:1, reprendre:1, supprimer:2, corriger:40, etat:2 * Math.min(20, partis), controler:3 * scPages() + 2 * partis, purger:6 * scPages() }[q.action] || 0;
   if(n) try{ localStorage.setItem(SC_LISTES, JSON.stringify([scJour(), scListes() + n])); }catch(e){}
 }
 /* Les chapitres ouverts depuis CET appareil. Un envoi récent qui n'est pas dans cette
@@ -200,7 +199,8 @@ function scOuvrier(){
       }
       return new Promise((oui, non)=>{ attente = [oui, non]; w.postMessage({ px:px, w:larg, h:haut }, [px]); });
     },
-    fermer(){ if(w) w.terminate(); w = null; }
+    /* Celui qui attendait une planche doit l'apprendre : sinon il garde le verrou d'envoi. */
+    fermer(){ if(w) w.terminate(); w = null; finir(1, scErreur('abandon', '')); }
   };
 }
 /* Une planche, de la page d'origine à l'image à envoyer. L'original n'est gardé
@@ -251,7 +251,7 @@ async function scMenageLocal(chapitres){
     const k = await caches.open(SC_CACHE);
     for(const r of await k.keys()){
       const id = r.url.split('/__scans/')[1].split('/')[0];
-      if(vivants.indexOf(id) < 0 && !(envoiScan && envoiScan.id === id)) await k.delete(r);
+      if(vivants.indexOf(id) < 0 && !(envoiScan && envoiScan.id === id) && !loEnvoie(id)) await k.delete(r);
     }
   }catch(e){}
 }
@@ -595,9 +595,10 @@ function scGarderEtat(){
 function scInscrire(e, octets){
   const s = scEtatConnu();
   if(!s) return;
+  /* Repris : le serveur comptait déjà sa place. */
+  if(!scChapitre(e.id)) s.pris += octets;
   s.chapitres = s.chapitres.filter(c=> c.id !== e.id)
     .concat([{ id:e.id, type:e.type, fiche:e.fiche, numero:e.numero, nb:e.total, octets:octets, etat:'pret', maj:Date.now(), lecture:null }]);
-  s.pris += octets;
 }
 function scChapitre(id){ const s = scEtatConnu(); return s ? s.chapitres.find(c=> c.id === id) : undefined; }
 /* Ce que la base a retenu après un envoi de lectures (app-19). */
@@ -633,9 +634,9 @@ async function scRelireListe(m){
   const change = JSON.stringify([m.etat, m.err]) !== JSON.stringify([etat, err]) || m.phase !== 'pret';
   const premiere = m.phase !== 'pret';
   Object.assign(m, { encours:null, quand:Date.now(), etat:etat, err:err, phase:'pret' });
-  /* Pendant un lot, la liste grandit sans cesse : elle ne bouge pas sous le doigt, et
-     se redessine à la prochaine entrée. */
-  if(change && (premiere || !loTourne())) peindreChapitres();
+  /* Relue par un lot, la liste a grandi : elle ne bouge pas sous le doigt et se redessine
+     à la prochaine entrée. Relue après un geste (supprimer), elle se redessine. */
+  if(change && (premiere || !loRegarde())) peindreChapitres();
   if(!err){
     scansNoterVu(db.auth.uid); scGarderEtat(); scMenageLocal(etat.chapitres);
     lcMenage(etat.chapitres); lcAilleurs(); mgEnvoyer();
@@ -742,6 +743,7 @@ async function scCorriger(){
   if(ote && !await confirmerDansFeuille('Retirer ' + scPluriel(ote, 'planche', 'planches') + ' ?', 'Elles seront effacées de Backblaze. C\'est définitif.', 'Enregistrer', 'Revenir')) return;
   s.occupe = true;
   try{
+    scNoterMien(s.stocke);
     await scServeur({ action:'corriger', id:s.stocke, ordre:s.etat.planches.map(p=> p.cles) });
     s.passe = []; s.sel = []; toast('Corrections enregistrées');
   }catch(e){ toast(e.message); }

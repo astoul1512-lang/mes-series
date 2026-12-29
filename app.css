@@ -3328,6 +3328,9 @@ body.rphnette .rphrase{background:#15171e}
   .chpaff{flex:none;width:36px;height:54px;border-radius:5px;overflow:hidden;font-size:0}
 
   /* ===== SPEC-13 lot D1 — l'ajout en lot (app-21). Préfixe `lot`. ===== */
+  /* 898 lignes d'un coup : le navigateur ne met en page que celles qu'on voit. La
+     hauteur annoncée est celle d'une ligne, pour que le défilement retombe juste. */
+  .chpligne{content-visibility:auto;contain-intrinsic-size:auto 72px}
   .lotouvre{min-height:46px;margin-top:10px}
   .lotchoix{display:flex;align-items:center;justify-content:space-between;gap:16px;width:100%;min-height:58px;margin-bottom:10px;padding:10px 16px;
     background:var(--surface);border:1px solid var(--line);border-radius:14px;text-align:left}
@@ -3350,6 +3353,7 @@ body.rphnette .rphrase{background:#15171e}
   .lotcomptes > div{flex:1;padding:9px 10px;border-radius:10px;background:var(--surface2)}
   .lotcomptes b{font-size:18px;font-variant-numeric:tabular-nums}
   .chpcarte .lotcomptes span{margin-top:1px;font-size:12px}
+  .lotrester{display:block;min-height:44px;margin:6px auto 0}
   .lotmini{display:block;width:100%;text-align:left}
   .scntitre.lottitre{margin:24px 0 10px}
   .lotfiche{display:flex;align-items:center;gap:12px;width:100%;padding:12px 14px;margin-bottom:10px;text-align:left}

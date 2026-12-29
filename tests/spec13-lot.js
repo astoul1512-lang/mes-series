@@ -1,13 +1,13 @@
 /* ---------------------------------------------------------------------------
    SPEC-13 lot D1 — L'AJOUT EN LOT VU DE L'ÉCRAN (29/12/2026).
 
-     BASE=http://localhost:8099 node tests/spec13-loLot.js        (il faut Deno)
+     BASE=http://localhost:8099 node tests/spec13-lot.js        (il faut Deno)
 
    Même montage que `spec13-chapitres.js` : l'app réelle, l'encodeur réel, la
    fonction `scans` réelle ; seuls Supabase et Backblaze sont faux, et les PDF sont
    dessinés par script. CAPTURES=<dossier> garde une image de chaque écran.
 
-   CE QUE LE DÉCOR RACCOURCIT : `LO_REGLES.attente` (15 s → 0,3 s) et le `bouquet`
+   CE QUE LE DÉCOR RACCOURCIT : `LO_REGLES.attente` et `lent` (15 s et 10 min → moins d'une seconde) et le `bouquet`
    (25 → 3). Sans conséquence : ce sont les seules valeurs lues, la règle qui les lit
    est la vraie. Le jeton, lui, expire comme en vrai : 401, puis renouvellement.
 --------------------------------------------------------------------------- */
@@ -38,7 +38,7 @@ const cors = { 'access-control-allow-origin':'*', 'access-control-allow-headers'
 async function ouvrir(nav, m, ctx){
   ctx = ctx || await nav.newContext({ viewport:{ width:390, height:844 }, hasTouch:true, deviceScaleFactor:CAPTURES ? 2 : 1, serviceWorkers:'block' });
   const page = await ctx.newPage();
-  Object.assign(page, { erreurs:[], appels:[], puts:0, coupe:false, jeton:'oui', refus:false, renouvele:0, lent:0, pannePut:false });
+  Object.assign(page, { erreurs:[], appels:[], puts:0, coupe:false, jeton:'oui', refus:false, renouvele:0, lent:0, pannePut:false, avant:null });
   page.on('pageerror', e=> page.erreurs.push(e.message));
   await page.route(/\.supabase\.co\//, async r=>{
     const q = r.request(), url = q.url();
@@ -55,6 +55,8 @@ async function ouvrir(nav, m, ctx){
     /* Le jeton présenté doit être celui du moment : un ancien reçoit 401. */
     if(q.headers().authorization !== 'Bearer ' + page.jeton) return r.fulfill({ status:401, headers:cors, json:{ erreur:'jeton invalide' } });
     page.appels.push(JSON.parse(q.postData()).action);
+    /* `avant` : un cas glisse ici sa panne à lui. Il rend `true` quand il a répondu. */
+    if(page.avant && await page.avant(JSON.parse(q.postData()), r, q)) return;
     const x = await fetch(m.u + '/scans', { method:'POST', headers:{ Authorization:'Bearer oui' }, body:q.postData() });
     return r.fulfill({ status:x.status, headers:Object.assign({ 'content-type':'application/json' }, cors), body:await x.text() });
   });
@@ -75,7 +77,7 @@ async function ouvrir(nav, m, ctx){
       localStorage.setItem('ms.scans.v1', uid); localStorage.setItem('ms.scans.tri', 'debut');
       db.auth = { token:jeton, refresh:'r1', uid:uid, email:'essai@example.invalid' }; db.proprio = uid;
       db.shows = { 77:{ id:77, name:'Ballon Bleu', seasons:[] }, 78:{ id:78, name:'Cap au Large', seasons:[] }, 79:{ id:79, name:'<img src=x onerror=window.pirate=1>', seasons:[] } };
-      Object.assign(LO_REGLES, { attente:300, attenteMax:600, bouquet:3, battement:200 });
+      Object.assign(LO_REGLES, { attente:300, attenteMax:600, bouquet:3, battement:200, lent:900 });
     }, [page.jeton, MOI]);
     await page.waitForTimeout(400);
   };
@@ -115,7 +117,7 @@ async function parcours(nav, m){
     { name:'Ballon Bleu - bonus.pdf', mimeType:'application/pdf', buffer:NET }, pdf(7, NET, 'Cap au Large')]);
   let t = await page.texte();
   ok(/Ballon Bleu/.test(t) && /7 chapitres/.test(t) && /1 à 3, 5 à 7, 10/.test(t), 'la série est reconnue, les numéros triés en nombre');
-  ok(/Fichiers écartés\s*2/.test(t) && /1 fichier ne ressemble pas/.test(t) && /Cap au Large - Chapitre 7/.test(t), 'le double, le fichier sans numéro et l\'intrus sont dits');
+  ok(/Fichiers écartés\s*2/.test(t) && /1 fichier porte un autre titre/.test(t) && /Cap au Large - Chapitre 7/.test(t), 'le double, le fichier sans numéro et l\'intrus sont dits');
   egal([page.appels.filter(a=> a !== 'etat').length, page.puts], [0, 0], 'rien n\'est parti');
   await page.photo('2-recapitulatif', true);
 
@@ -126,7 +128,7 @@ async function parcours(nav, m){
   await bouton(page, '#sheetin', 'Revenir').click(); await page.waitForTimeout(500);
   egal([await page.evaluate(()=> loLot.phase), page.appels.filter(a=> a !== 'etat').length], ['choix', 0], '« Revenir » ne lance rien');
   await bouton(page, '#lotcorps', 'Les écarter').click();
-  ok(/6 chapitres/.test(await page.texte()) && !/ne ressemble/.test(await page.texte()), 'l\'intrus s\'écarte d\'un geste');
+  ok(/6 chapitres/.test(await page.texte()) && !/autre titre/.test(await page.texte()), 'l\'intrus s\'écarte d\'un geste');
 
   dire('\n§3 — La file : un doute attend, une erreur n\'arrête rien');
   page.appels = []; page.lent = CAPTURES ? 350 : 0;
@@ -334,11 +336,93 @@ async function fins(nav, m){
   await page.context().close();
 }
 
+/* LA RELECTURE DU 29/12 : chaque cas a d'abord échoué sur le code relu. */
+async function depart(nav, m, l){ await m.dire({ vide:1, plafond:9500000000 }); const p = await ouvrir(nav, m); await p.aller(); await p.donner(l); return p; }
+const serie = (...n)=> n.map(x=> pdf(x));
+async function relecture(nav, m){
+  dire('\n§14 — Pannes : le lot repart toujours');
+  let p = await depart(nav, m, serie(1, 2, 3, 4)), fait = 0;
+  p.avant = async (b, r, q)=>{
+    if(b.action !== 'ouvrir' || fait++ !== 1) return false;
+    await fetch(m.u + '/scans', { method:'POST', headers:{ Authorization:'Bearer oui' }, body:q.postData() });
+    await r.fulfill({ status:502, headers:cors, json:{ erreur:'delai' } }); return true;
+  };
+  await p.lancer(); await p.finir();
+  egal([await enLigne(m), (await m.dire()).chapitres.length], [[1, 2, 3, 4], 4], 'réservé, puis réponse 502 : il se reconnaît et continue');
+  await p.context().close();
+
+  p = await depart(nav, m, serie(1, 2, 3, 4));
+  p.avant = async (b, r)=>{ if(b.action !== 'ouvrir' || b.numero !== 2) return false; await r.abort(); return true; };
+  await p.lancer(); await p.finir();
+  egal([await enLigne(m), await p.evaluate(()=> loTries(loLot, 'erreur').map(x=> x.n))], [[1, 3, 4], [2]], 'un seul chapitre coupe toujours : lui en erreur, les autres passent');
+  await p.context().close();
+
+  p = await depart(nav, m, serie(1, 2, 3, 4, 5, 6)); p.pannePut = true;
+  await p.lancer(); await p.waitForFunction(()=> loLot.items.some(x=> x.tours)); p.pannePut = false; await p.finir();
+  egal(await enLigne(m), [1, 2, 3, 4, 5, 6], 'Backblaze absent un long moment : tout repart sans un geste');
+  await p.context().close();
+
+  p = await depart(nav, m, serie(1, 2, 3, 4, 5, 6, 7, 8)); p.lent = 200;
+  await p.lancer(); await p.waitForFunction(()=> loLot.faits >= 1);
+  await p.evaluate(()=>{ window.lire = Blob.prototype.arrayBuffer; File.prototype.arrayBuffer = ()=> Promise.reject(new Error('disque')); });
+  await p.pause('fichier');
+  egal(await p.evaluate(()=> loCompte(loLot, 'erreur')), 0, 'disque débranché : pause, aucun chapitre condamné');
+  await p.evaluate(()=>{ delete File.prototype.arrayBuffer; }); p.lent = 0;
+  await bouton(p, '#lotcorps', 'Reprendre').click(); await p.finir();
+  egal(await enLigne(m), [1, 2, 3, 4, 5, 6, 7, 8], 'rebranché : tout part');
+  await p.context().close();
+}
+async function gestes(nav, m){
+  dire('\n§15 — Gestes au mauvais moment');
+  let p = await depart(nav, m, [pdf(1), pdf(2, CASSE)]);
+  await p.lancer(); await p.finir();
+  await p.evaluate(()=>{ envoiScan = { etape:'envoyer', total:1, fait:0, titre:'x', numero:9 }; });
+  await bouton(p, '#lotcorps', 'Relancer').click(); await p.waitForTimeout(300);
+  egal(await p.evaluate(()=> [loLot.phase, loLot.pause && loLot.pause.cause]), ['marche', 'attend'], 'relancé pendant un envoi à l\'unité : il attend, et le dit');
+  await p.evaluate(()=>{ envoiScan = null; loLot.pause.a = Date.now(); }); await p.finir();
+  ok(true, 'puis il repart seul');
+  await p.context().close();
+
+  p = await depart(nav, m, serie(1, 2, 3, 4, 5)); p.lent = 500;
+  await p.evaluate(()=>{ window.veille = 0; Object.defineProperty(navigator, 'wakeLock', { value:{ request:async ()=>{ veille++; return { release:async ()=>{ veille--; }, addEventListener(){} }; } } }); montrerBandeauMaj(); });
+  await p.lancer(); await p.waitForFunction(()=> loLot.envoi && loLot.envoi.etape === 'envoyer');
+  ok(await p.evaluate(()=> !document.getElementById('majbandeau')), 'un bandeau de mise à jour déjà là s\'efface au lancement');
+  p.coupe = true; await p.pause('reseau');
+  egal(await p.evaluate(()=> veille), 1, 'réseau coupé : le Mac reste éveillé pendant l\'attente');
+  await p.photo('8-connexion-coupee');
+  await bouton(p, '#lotcorps', 'Rester en pause').click(); p.coupe = false; await p.waitForTimeout(1200);
+  egal(await p.evaluate(()=> [loLot.pause.cause, loLot.actif, veille]), ['moi', false, 0], '« Rester en pause » : il ne repart pas');
+  await bouton(p, '#lotcorps', 'Reprendre').click(); await p.waitForFunction(()=> loLot.envoi && loLot.envoi.etape === 'envoyer');
+  await bouton(p, '#lotcorps', 'Pause').click(); p.coupe = true; await p.pause('moi'); p.coupe = false; await p.waitForTimeout(1200);
+  ok(await p.evaluate(()=> !loLot.actif && loLot.phase === 'marche'), 'pause demandée, puis coupure : la pause tient');
+  await p.context().close();
+
+  p = await depart(nav, m, serie(1, 2));
+  p.avant = async b=>{ if(b.action === 'etat') await new Promise(f=> setTimeout(f, 700)); return false; };
+  await p.lancer(); await p.waitForTimeout(100); await p.evaluate(()=> loPrendreSerie('tv', 78)); await p.finir();
+  egal(Array.from(new Set((await m.dire()).chapitres.map(c=> c.fiche_id || c.fiche))).concat(await p.evaluate(()=> loLot.serie.id)), [77, 77], 'la série ne change plus une fois lancé');
+  egal(await p.evaluate(()=> [loMemeTitre('Ballon Bleu Kids', 'Ballon Bleu'), loMemeTitre('ballon-bleu', 'Ballon Bleu')]), [false, true], 'un titre qui en contient un autre ne passe pas pour lui');
+  await p.context().close();
+
+  p = await depart(nav, m, serie(1)); await p.lancer(); await p.finir();
+  await bouton(p, '#lotcorps', 'Nouvel ajout').click(); await p.donner([pdf(2, DOUTE)].concat(serie(3, 4, 5, 6))); p.lent = 1500;
+  await p.lancer(); await p.waitForFunction(()=> loLot.envoi && loCompte(loLot, 'verif') === 1);
+  await p.evaluate(()=> go('chapitres', { type:'tv', fiche:77, from:'mangas' })); await p.waitForTimeout(500);
+  p.evaluate(()=>{ scSupprimerChapitre(scEtatConnu().chapitres.find(c=> c.numero === 1).id); }); await p.waitForTimeout(400);
+  await bouton(p, '#sheetin', 'Supprimer').click();
+  ok(await p.waitForFunction(()=> !/Chapitre 1\n?Pas commencé/.test(document.getElementById('chpcorps').innerText), null, { timeout:6000 }).then(()=> true, ()=> false), 'supprimer un chapitre pendant un lot met l\'écran à jour');
+  await p.evaluate(()=>{ window.max = 0; setInterval(()=>{ max = Math.max(max, loLot.items.filter(x=> x.prep).length); }, 10);
+    const x = loLot.items.find(y=> y.n === 2); x.plan = [{ page:1, y0:0, y1:600 }]; x.etat = 'attente'; });
+  p.lent = 100; await p.finir();
+  egal(await p.evaluate(()=> max), 2, 'un chapitre validé en route ne fait pas une troisième préparation');
+  await p.context().close();
+}
+
 (async ()=>{
   const nav = await chromium.launch(), base = 8790 + Math.floor(Math.random() * 100) * 10, voulu = process.env.SEUL;
-  const file = [onglet, fins, limites, parcours, session, coupures, croises].map((f, i)=> ({ f, i })).filter(x=> !voulu || voulu === x.f.name);
+  const file = [relecture, gestes, onglet, fins, limites, parcours, session, coupures, croises].map((f, i)=> ({ f, i })).filter(x=> !voulu || voulu === x.f.name);
   const p0 = await monde(base + 9), p = await JOURNAL.run([], ()=> ouvrir(nav, p0)); await dessiner(p); await p.context().close(); p0.tuer();
-  await Promise.all([0, 1, 2].map(async ()=>{
+  await Promise.all([0, 1, 2, 3].map(async ()=>{
     for(let x = file.shift(); x; x = file.shift()){
       const log = [], m = await monde(base + x.i);
       await JOURNAL.run(log, async ()=>{ try{ await x.f(nav, m); }catch(e){ ok(false, x.f.name + ' interrompu : ' + String(e && e.stack || e).slice(0, 700)); } });
