@@ -84,12 +84,12 @@ export class Monde {
         const o = a.p_planches.reduce((s: number, p: A) => s + p.o, 0);
         if (pris() + o > this.garde.plafond) return { refus: "plein", pris: pris(), demande: o, plafond: this.garde.plafond };
         const id = crypto.randomUUID();
-        this.chapitres.push({ id, compte: a.p_compte, fiche_type: a.p_type, fiche_id: a.p_fiche, numero: a.p_numero, nb: a.p_planches.length, octets: o, planches: a.p_planches, rebut: [], etat: "envoi", frais: true });
+        this.chapitres.push({ id, compte: a.p_compte, fiche_type: a.p_type, fiche_id: a.p_fiche, numero: a.p_numero, nb: a.p_planches.length, octets: o, planches: a.p_planches, rebut: [], etat: "envoi", frais: true, maj: Date.now() });
         return { ok: true, id };
       }
       case "scans_chapitre": { const c = sien(a.p_id); return c ? structuredClone({ ...c, compte: undefined }) : null; }
-      case "scans_toucher": { const c = sien(a.p_id); if (c?.etat !== "envoi") return false; c.vieux = false; c.frais = true; return true; }
-      case "scans_pret": { const c = sien(a.p_id); if (c?.etat !== "envoi") return false; c.etat = "pret"; return true; }
+      case "scans_toucher": { const c = sien(a.p_id); if (c?.etat !== "envoi") return false; c.vieux = false; c.frais = true; c.maj = Date.now(); return true; }
+      case "scans_pret": { const c = sien(a.p_id); if (c?.etat !== "envoi") return false; c.etat = "pret"; c.maj = Date.now(); return true; }
       case "scans_compter":
         if (this.jour.planches + a.p_planches > a.p_max_planches || this.jour.octets + a.p_octets > a.p_max_octets) return false;
         this.jour.planches += a.p_planches; this.jour.octets += a.p_octets; return true;

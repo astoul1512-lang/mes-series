@@ -11,7 +11,7 @@
    et l'app affiche un bandeau « Recharger » (app-08). Le réseau ne reste le
    premier recours que pour un fichier ABSENT du cache.
    Les appels TMDB ne sont jamais mis en cache. */
-const CACHE = 'mes-series-v127';
+const CACHE = 'mes-series-v128';
 
 const SHELL = ['./', './index.html', './app.css', './manifest.json',
                './icon-192.png', './icon-512.png',
@@ -39,7 +39,8 @@ const SHELL = ['./', './index.html', './app.css', './manifest.json',
                './app-17-scans.js',
                './app-18-chapitres.js',
                './app-19-mangas.js',
-               './app-20-lecteur.js'];
+               './app-20-lecteur.js',
+               './app-21-lot.js'];
 
 /* SPEC-13 lot B (28/12/2026) — les planches compressées d'un envoi coupé. Effacées
    à chaque mise en production, elles obligeraient à rechoisir le PDF.

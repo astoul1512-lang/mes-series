@@ -30,7 +30,7 @@
    Étage 1 :
        preview · show · movie · settings · abos · moi · rangee · centre · mangas
    Étage 2 :
-       acteur · account · biblio · notifs · gouts · plates · banc · chapitres
+       acteur · account · biblio · notifs · gouts · plates · banc · chapitres · lot
    Étage 3 :
        clochettes · decoupe · lecteur
 
@@ -118,6 +118,8 @@
             banc          → from | settings   (écran caché, SPEC-09 lot 0)
             mangas        → from | profile    (réservé aux comptes inscrits, SPEC-13)
             chapitres     → from | mangas     (même accès)
+            lot           → from | mangas     (même accès ; quitter l'écran n'arrête
+                            pas le lot, qui vit dans app-21)
             decoupe       → from | mangas     (même accès ; toutes ses surcouches
                             passent par la feuille modale)
             lecteur       → from | mangas     (même accès. Changer de chapitre DANS
@@ -333,6 +335,7 @@ function corpsDeVueBrut(){
   if(view==='lecteur')  return viewLecteur();
   if(view==='chapitres') return viewChapitres();
   if(view==='decoupe')  return viewDecoupe();
+  if(view==='lot')      return viewLot();
   /* Lot C — les quatre écrans du parcours d'inscription. Ils vivent dans
      app-13 et ne s'atteignent que par `finirAvatar`, ou par la reprise d'une
      inscription abandonnée (`reprendreInscription`, appelée par `boot`). */
@@ -609,7 +612,7 @@ function renderNav(){
   const TAB_DIRECT = { discover:'discover', search:'search', follow:'follow', profile:'profile',
     rangee:'discover',
     account:'profile', abos:'profile', biblio:'profile', moi:'profile',
-    notifs:'profile', clochettes:'profile', chapitres:'profile', decoupe:'profile', mangas:'profile', lecteur:'profile',
+    notifs:'profile', clochettes:'profile', chapitres:'profile', decoupe:'profile', mangas:'profile', lecteur:'profile', lot:'profile',
     /* C6 — REVUE DU 07/08 : Réglages, Mes goûts et Mes plateformes vivent sous
        Mon profil. Absents de la table, un aperçu ouvert depuis Mes goûts
        tombait dans le repli aveugle et allumait Découvrir (reproduit). */
