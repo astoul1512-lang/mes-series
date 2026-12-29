@@ -217,7 +217,7 @@ function peindreChapitres(){
 }
 function mgTete(){
   const m = mesChapitres, s = scEtatConnu();
-  let h = cadreEnvoi();
+  let h = cadreEnvoi() + loCadreMini();
   if(m.err && !s) h += '<div class="banner mgaerr" role="alert">'+esc(m.err)+' <button class="scnlien" onclick="chargerChapitres(true)">Réessayer</button></div>';
   if(!s) h += m.err ? '' : '<p class="small muted" role="status">Chargement…</p>';
   return h;
@@ -243,6 +243,7 @@ function corpsMangas(){
   h += l.map(carteManga).join('');
   const pc = Math.min(100, 100 * s.pris / s.plafond), ici = lcBilan();
   return h + mgPied() + '<button class="btn ghost block mgaajout" onclick="scAjouter()"'+(s.ecart > 0 ? ' disabled' : '')+'>Ajouter un chapitre</button>'+
+    '<button class="btn ghost block lotouvre" onclick="go(\'lot\',{from:\'mangas\'})">Ajouter plusieurs chapitres</button>'+
     '<div class="chpplace"><div><b>'+scMo(s.pris)+'</b><span>sur '+scMo(s.plafond)+'</span></div><div class="chpbarre'+(pc > 90 ? ' chpplein' : '')+'"><i style="width:'+pc.toFixed(1)+'%"></i></div>'+
     '<p class="small muted">Aujourd\'hui : '+scPluriel(s.jour ? s.jour.planches : 0, 'planche lue', 'planches lues')+' sur '+Number(s.maxPlanches).toLocaleString('fr-FR')+'</p>'+
     '<p class="small muted">Sur cet appareil : '+scPluriel(ici.n, 'chapitre', 'chapitres')+', '+scMo(ici.octets)+'</p></div>';

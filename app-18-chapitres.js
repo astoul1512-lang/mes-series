@@ -73,16 +73,17 @@ function scansFermer(){
   if(ouvert) scansOublierTout();
   if(uid){ scansNoterVu(uid); scansDemande = uid; }
   if(!ouvert) return;
-  if(['mangas', 'chapitres', 'decoupe', 'lecteur'].indexOf(view) >= 0) go('profile', {}, 'back', { remplacer:true });
+  if(['mangas', 'chapitres', 'decoupe', 'lecteur', 'lot'].indexOf(view) >= 0) go('profile', {}, 'back', { remplacer:true });
   else render();
 }
 /* Au changement de compte, à la déconnexion, à la suppression : rien ne reste. */
 function scansOublierTout(){
   scanJeton++; scLiberer();
   scan = { phase:'choix' }; envoiScan = null; mesChapitres = { phase:'vide' }; scansDemande = ''; scansEssai = 0;
-  try{ [SC_PERMIS, SC_SERIES, SC_VU, SC_ETAT].forEach(k=> localStorage.removeItem(k)); }catch(e){}
+  try{ [SC_PERMIS, SC_SERIES, SC_VU, SC_ETAT, SC_MIENS].forEach(k=> localStorage.removeItem(k)); }catch(e){}
   if(typeof caches !== 'undefined') caches.delete(SC_CACHE).catch(()=>{});
   if(typeof mgOublier === 'function') mgOublier();
+  if(typeof loOublier === 'function') loOublier();
   if(typeof lcOublier === 'function') lcOublier();
 }
 
@@ -114,15 +115,42 @@ function scPhraseRefus(d, statut){
 }
 /* Toute erreur qui sort d'ici se lit telle quelle à l'écran. */
 async function scServeur(q){
+  scNoterListes(q);
   try{ return await sbFetch('/functions/v1/scans', { method:'POST', body:JSON.stringify(q) }); }
   catch(e){
     if(scansRefuse(e)) scansFermer();
     if(e.status){
       const d = e.corps && typeof e.corps === 'object' ? e.corps : {}, f = scErreur('serveur', scPhraseRefus(d, e.status));
-      f.refus = d.refus; f.corps = d; throw f;
+      f.refus = d.refus; f.corps = d; f.statut = e.status; throw f;
     }
     throw scErreur('reseau', e.delai ? 'Le serveur met trop de temps à répondre.' : 'La connexion est coupée.');
   }
+}
+
+/* CE QUE BACKBLAZE COMPTE (lot D1, 29/12/2026). 2 500 listes gratuites par jour, et
+   chaque vérification en est une. Compté ICI, au seul passage obligé, donc reprises et
+   relances comprises, et AVANT l'appel : une réponse perdue a coûté quand même. Gardé
+   sur l'appareil : un rechargement ne remet rien à zéro. Le jour est celui de
+   Backblaze (UTC). Les valeurs sont des maximums, lus dans `coffre.ts`. */
+const SC_LISTES = 'ms.scans.listes', SC_MIENS = 'ms.scans.miens';
+function scJour(){ return new Date().toISOString().slice(0, 10); }
+function scPages(){ const s = scEtatConnu(); return Math.max(1, Math.ceil((s ? s.chapitres : []).reduce((n, c)=> n + c.nb, 0) / 1000)); }
+function scListes(){
+  try{ const x = JSON.parse(localStorage.getItem(SC_LISTES)); if(x && x[0] === scJour()) return +x[1] || 0; }catch(e){}
+  return 0;
+}
+function scNoterListes(q){
+  const s = scEtatConnu(), partis = s ? s.chapitres.filter(c=> c.etat === 'suppression').length : 0;
+  const c = q.action === 'corriger' && scChapitre(q.id), ote = c ? Math.max(0, c.nb - q.ordre.reduce((k, g)=> k + g.length, 0)) : 20;
+  const n = { confirmer:1, reprendre:1, supprimer:2, corriger:2 * Math.min(20, ote), etat:2 * Math.min(20, partis), controler:3 * scPages(), purger:6 * scPages() }[q.action] || 0;
+  if(n) try{ localStorage.setItem(SC_LISTES, JSON.stringify([scJour(), scListes() + n])); }catch(e){}
+}
+/* Les chapitres ouverts depuis CET appareil. Un envoi récent qui n'est pas dans cette
+   liste vient d'ailleurs. */
+function scMiens(){ try{ return JSON.parse(localStorage.getItem(SC_MIENS)) || []; }catch(e){ return []; } }
+function scNoterMien(id){
+  const l = scMiens();
+  if(l.indexOf(id) < 0) try{ localStorage.setItem(SC_MIENS, JSON.stringify(l.concat([id]).slice(-200))); }catch(e){}
 }
 
 /* ============================ 3. Compresser ============================ */
@@ -235,9 +263,13 @@ async function scMenageLocal(chapitres){
    confirmer · pdf (il faut rechoisir le fichier) · erreur · fini. */
 let envoiScan = null;
 function scEnvoiActif(){ return !!envoiScan && ['verifier', 'preparer', 'reserver', 'envoyer', 'confirmer'].indexOf(envoiScan.etape) >= 0; }
+/* Un envoi vit tant que l'app s'en occupe encore. Celui d'un lot (app-21) n'est pas
+   `envoiScan` : il a sa carte à lui, et le même code l'envoie. */
+function scVivant(e){ return e.lot ? loVivant(e.lot) : e === envoiScan; }
 function scEtape(e, etape, fait){
-  if(e !== envoiScan) throw scErreur('abandon', '');
+  if(!scVivant(e)) throw scErreur('abandon', '');
   e.etape = etape; if(fait !== undefined) e.fait = fait;
+  if(e.lot) return loPeindreCarte();
   peindreEnvoi();
 }
 /* Écran éteint = app figée. Quand le téléphone sait le garder allumé, on demande. */
@@ -246,8 +278,15 @@ async function scVeiller(f){
   try{ v = await navigator.wakeLock.request('screen'); }catch(e){}
   try{ return await f(); } finally { if(v) v.release().catch(()=>{}); }
 }
+/* UN SEUL ENVOI PAR NAVIGATEUR, tous onglets confondus (lot D1). Le verrou meurt avec
+   l'onglet : rien à nettoyer après une fermeture. */
+function scSeul(f){
+  if(!navigator.locks) return f(true);
+  return navigator.locks.request('ms-scans-envoi', { ifAvailable:true }, v=> f(!!v));
+}
+const SC_OCCUPE = 'Un envoi est déjà en cours dans un autre onglet.';
 async function scMener(e, f){
-  try{ await scVeiller(f); }
+  try{ await scSeul(libre=>{ if(!libre) throw scErreur('occupe', SC_OCCUPE); return scVeiller(f); }); }
   catch(x){
     if(e !== envoiScan) return;
     if(!x.code) console.error('[scan]', x);
@@ -280,29 +319,34 @@ function scEnvoyer(e){
           'La planche ' + (e.pretes.length + 1) + ' est restée bloquée plus d\'une minute.'));
       }
     }finally{ ouvrier.fermer(); }
-    scEtape(e, 'reserver', 0);
-    let r;
-    try{
-      r = await scServeur({ action:'ouvrir', type:e.type, fiche:e.fiche, numero:e.numero,
-        planches:e.pretes.map(x=> ({ w:x.w, h:x.h, o:x.o, t:x.t, p:x.p, a:x.a, b:x.b })) });
-      r.planches = r.envois;
-    }catch(x){
-      /* Le chapitre est déjà ouvert : la réponse d'avant s'est peut-être perdue en
-         route. Si les images sont les mêmes, on continue au lieu de refuser. */
-      if(x.refus !== 'doublon' || x.corps.etat !== 'envoi') throw x;
-      r = await scServeur({ action:'reprendre', id:x.corps.id });
-      const memes = r.planches && r.planches.length === e.pretes.length && r.planches.every((p, i)=>
-        p.o === e.pretes[i].o && p.p === e.pretes[i].p && p.a === e.pretes[i].a && p.b === e.pretes[i].b);
-      if(!memes) throw x;
-    }
-    e.id = r.id;
-    e.blobs = {};
-    for(let i = 0; i < e.pretes.length; i++){
-      e.blobs[r.planches[i].c] = e.pretes[i].blob;
-      await scGarder(e.id, r.planches[i].c, e.pretes[i].blob);
-    }
-    await scPousser(e, r.envois);
+    await scReserverEtPousser(e);
   });
+}
+async function scReserverEtPousser(e){
+  scEtape(e, 'reserver', 0);
+  let r;
+  try{
+    r = await scServeur({ action:'ouvrir', type:e.type, fiche:e.fiche, numero:e.numero,
+      planches:e.pretes.map(x=> ({ w:x.w, h:x.h, o:x.o, t:x.t, p:x.p, a:x.a, b:x.b })) });
+    r.planches = r.envois;
+  }catch(x){
+    /* Le chapitre est déjà ouvert : la réponse d'avant s'est peut-être perdue en
+       route. Si les images sont les mêmes, on continue au lieu de refuser. */
+    if(x.refus !== 'doublon' || x.corps.etat !== 'envoi') throw x;
+    if(e.lot) loPasAilleurs(e, x.corps.id);
+    r = await scServeur({ action:'reprendre', id:x.corps.id });
+    if(r.pret) throw scRefuser({ refus:'doublon', etat:'pret' });
+    const memes = r.planches && r.planches.length === e.pretes.length && r.planches.every((p, i)=>
+      p.o === e.pretes[i].o && p.p === e.pretes[i].p && p.a === e.pretes[i].a && p.b === e.pretes[i].b);
+    if(!memes) throw x;
+  }
+  e.id = r.id; scNoterMien(e.id);
+  e.blobs = {};
+  for(let i = 0; i < e.pretes.length; i++){
+    e.blobs[r.planches[i].c] = e.pretes[i].blob;
+    await scGarder(e.id, r.planches[i].c, e.pretes[i].blob);
+  }
+  await scPousser(e, r.envois);
 }
 function scRefuser(d){ const f = scErreur('refus', scPhraseRefus(d)); f.refus = d.refus; f.corps = d; return f; }
 
@@ -315,7 +359,7 @@ async function scPousser(e, envois){
     const file = envois.slice();
     await Promise.all([0, 1, 2].map(async ()=>{
       for(let x = file.shift(); x; x = file.shift()){
-        if(e !== envoiScan) return;
+        if(!scVivant(e)) return;
         if(await scPoser(x, e.blobs[x.c])){ ok++; scEtape(e, 'envoyer', base + ok); }
       }
     }));
@@ -326,7 +370,9 @@ async function scPousser(e, envois){
       await scOublier(e.id);
       e.blobs = e.pretes = e.sources = null;
       scEtape(e, 'fini', e.total);
-      chargerChapitres(true);
+      /* Un lot inscrit le chapitre lui-même : redemander la liste entière à chaque fois
+         coûterait mille fois mille lignes (app-21). */
+      if(!e.lot) chargerChapitres(true);
       return;
     }
     envois = (await scServeur({ action:'reprendre', id:e.id })).envois || [];
@@ -343,7 +389,7 @@ async function scPoser(x, blob){
 
 /* Reprendre un chapitre laissé en route. */
 function scReprendre(id){
-  if(scEnvoiActif()) return toast('Un envoi est déjà en cours');
+  if(scEnvoiActif() || loTourne()) return toast('Un envoi est déjà en cours');
   const c = scChapitre(id);
   if(!c) return;
   closeSheet();
@@ -392,6 +438,7 @@ function scRefaire(e, fichier){
 function scRelancer(){
   const e = envoiScan;
   if(!e || scEnvoiActif()) return;
+  if(loTourne()) return toast('Un envoi est déjà en cours');
   if(!e.id && scan === e.retour){ scan = { phase:'envoi' }; if(view === 'decoupe') render(); }
   return e.id ? scContinuer(e) : scEnvoyer(e);
 }
@@ -508,7 +555,7 @@ function scPrendreSerie(type, id){
 }
 function scEnregistrer(){
   if(!choixSerie || scan.phase !== 'pret') return;
-  if(scEnvoiActif()) return toast('Un envoi est déjà en cours');
+  if(scEnvoiActif() || loTourne()) return toast('Un envoi est déjà en cours');
   /* Vingt chapitres du même manga se suivent : le choix est retenu. */
   const s = scSeries(); s[scSerre(scan.titre)] = choixSerie.type + ':' + choixSerie.id;
   try{ localStorage.setItem(SC_SERIES, JSON.stringify(s)); }catch(e){}
@@ -544,6 +591,14 @@ function scGarderEtat(){
     c:s.chapitres.map(c=> [c.id, c.type, c.fiche, c.numero, c.nb, c.octets, c.etat, c.maj || 0,
       c.lecture ? [c.lecture.planche, c.lecture.cle, c.lecture.maj, c.lecture.lu ? 1 : 0, c.lecture.lu_maj] : 0]) })); }catch(e){}
 }
+/* Un chapitre envoyé par un lot entre dans la liste gardée sans la redemander. */
+function scInscrire(e, octets){
+  const s = scEtatConnu();
+  if(!s) return;
+  s.chapitres = s.chapitres.filter(c=> c.id !== e.id)
+    .concat([{ id:e.id, type:e.type, fiche:e.fiche, numero:e.numero, nb:e.total, octets:octets, etat:'pret', maj:Date.now(), lecture:null }]);
+  s.pris += octets;
+}
 function scChapitre(id){ const s = scEtatConnu(); return s ? s.chapitres.find(c=> c.id === id) : undefined; }
 /* Ce que la base a retenu après un envoi de lectures (app-19). */
 function scPlusRecente(a, b){
@@ -561,6 +616,8 @@ function scLecturesRecues(lignes){
 function chargerChapitres(force){
   const m = mesChapitres;
   if(!scansOuverts() || (!force && m.quand && Date.now() - m.quand < 5000)) return Promise.resolve();
+  /* Pendant un lot, la liste d'ici est tenue à jour chapitre par chapitre. */
+  if(!force && m.etat && loTourne()) return Promise.resolve();
   /* Demandé pendant une lecture : elle a pu partir AVANT le changement. */
   if(m.encours){ if(force) m.encore = true; return m.encours; }
   return m.encours = scRelireListe(m);
@@ -574,8 +631,11 @@ async function scRelireListe(m){
      pas ramener une planche plus ancienne que celle déjà retenue. */
   if(m.etat && etat !== m.etat) etat.chapitres.forEach(c=>{ const x = scChapitre(c.id); c.lecture = scPlusRecente(c.lecture, x && x.lecture); });
   const change = JSON.stringify([m.etat, m.err]) !== JSON.stringify([etat, err]) || m.phase !== 'pret';
+  const premiere = m.phase !== 'pret';
   Object.assign(m, { encours:null, quand:Date.now(), etat:etat, err:err, phase:'pret' });
-  if(change) peindreChapitres();
+  /* Pendant un lot, la liste grandit sans cesse : elle ne bouge pas sous le doigt, et
+     se redessine à la prochaine entrée. */
+  if(change && (premiere || !loTourne())) peindreChapitres();
   if(!err){
     scansNoterVu(db.auth.uid); scGarderEtat(); scMenageLocal(etat.chapitres);
     lcMenage(etat.chapitres); lcAilleurs(); mgEnvoyer();

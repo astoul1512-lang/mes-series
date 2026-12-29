@@ -781,6 +781,8 @@ const ROUTES = {
   /* SPEC-13 lot C1 — même raison. */
   mangas:     { seg:'mangas',        partageable:false },
   lecteur:    { seg:'lecteur',       partageable:false },
+  /* SPEC-13 lot D1 — l'ajout en lot. Même raison. */
+  lot:        { seg:'ajout-lot',     partageable:false },
   biblio:     { seg:'bibliotheque',  partageable:false },
   account:    { seg:'compte',        partageable:false },
   avatar:     { seg:'avatar',        partageable:false },
@@ -933,7 +935,7 @@ let ui = { profTab:'series', editServer:false, searchQ:'', searchRes:null, searc
               versé dans `disc` à sa fermeture, remis à null ensuite. */
            discBrouillon:null };
 
-const DEPTH = { bienvenue:0, motdepasse:0, avatar:0, discover:0, search:0, sorties:0, follow:0, profile:0, preview:1, show:1, movie:1, settings:1, abos:1, moi:1, rangee:1, acteur:2, account:2, biblio:2, notifs:2, gouts:2, plates:2, clochettes:3, centre:1, banc:2, mangas:1, chapitres:2, decoupe:3, lecteur:3 };
+const DEPTH = { bienvenue:0, motdepasse:0, avatar:0, discover:0, search:0, sorties:0, follow:0, profile:0, preview:1, show:1, movie:1, settings:1, abos:1, moi:1, rangee:1, acteur:2, account:2, biblio:2, notifs:2, gouts:2, plates:2, clochettes:3, centre:1, banc:2, mangas:1, chapitres:2, decoupe:3, lecteur:3, lot:2 };
 let navDir = 'none';
 /* Position de défilement mémorisée pour les écrans qui sont des listes.
    Quitter une liste puis y revenir doit rendre la page là où on l'avait laissée ;
@@ -1395,6 +1397,7 @@ function currentBack(){
   if(view==='chapitres') return params.from || 'mangas';
   if(view==='decoupe') return params.from || 'mangas';
   if(view==='lecteur') return params.from || 'mangas';
+  if(view==='lot') return params.from || 'mangas';
   return null;
 }
 function goBack(){

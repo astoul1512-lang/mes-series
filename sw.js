@@ -39,7 +39,8 @@ const SHELL = ['./', './index.html', './app.css', './manifest.json',
                './app-17-scans.js',
                './app-18-chapitres.js',
                './app-19-mangas.js',
-               './app-20-lecteur.js'];
+               './app-20-lecteur.js',
+               './app-21-lot.js'];
 
 /* SPEC-13 lot B (28/12/2026) — les planches compressées d'un envoi coupé. Effacées
    à chaque mise en production, elles obligeraient à rechoisir le PDF.

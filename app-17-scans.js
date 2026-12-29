@@ -1003,9 +1003,9 @@ function scChoisir(){ const f = document.getElementById('scfic'); if(f){ f.value
 function scLiberer(){
   (scan.urls || []).forEach(u=> URL.revokeObjectURL(u));
 }
-async function scOuvrirFichier(champ){
-  const f = champ.files && champ.files[0];
-  if(!f) return;
+function scOuvrirFichier(champ){ const f = champ.files && champ.files[0]; if(f) return scLireFichier(f); }
+/* `lien` : le chapitre d'un lot (app-21) qui attend cette vérification. */
+async function scLireFichier(f, lien){
   const j = ++scanJeton;
   scLiberer();
   /* Avant tout : un navigateur qui brouille les pixels fausserait déjà les coupes. */
@@ -1019,7 +1019,7 @@ async function scOuvrirFichier(champ){
       const el = document.getElementById('scnav'); if(el) el.textContent = scan.avance;
     } });
     if(!r || j !== scanJeton) return;
-    scan = { phase:'pret', nom:f.name, titre:scTitre(f.name), numero:scNumero(f.name), pages:r.pages.length,
+    scan = { phase:'pret', lot:lien, nom:f.name, titre:scTitre(f.name), numero:lien ? lien.n : scNumero(f.name), pages:r.pages.length,
       refus:r.refus, alertes:r.alertes, sources:r.pages, sel:[], passe:[],
       etat:{ planches:r.planches, coupes:r.coupes },
       urls:r.planches.map(p=> p.src).concat(r.coupes.map(c=> c.haut), r.coupes.map(c=> c.bas)).filter(Boolean) };
@@ -1031,6 +1031,8 @@ async function scOuvrirFichier(champ){
   if(view === 'decoupe') render();
 }
 
+/* Le chapitre d'un lot est validé : l'écran est rendu, ses images aussi. */
+function scFermerDecoupe(){ scanJeton++; scLiberer(); scan = { phase:'choix' }; }
 function scChanger(etat, mot, sel){
   if(etat === scan.etat) return;
   /* Un geste fait pendant l'enregistrement paraîtrait sauvé sans l'être. */
@@ -1106,5 +1108,6 @@ async function scValider(){
   const d = scDoutes(scan.etat).length;
   if(d && !await confirmerDansFeuille(scPluriel(d, 'coupe', 'coupes') + ' à regarder',
       'Tu peux valider quand même, ou les regarder d\'abord.', 'Valider quand même', 'Les regarder')) return;
+  if(scan.lot) return loValide(scan);
   scChoisirSerie();
 }

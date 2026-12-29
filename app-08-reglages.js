@@ -661,6 +661,9 @@ if(!window.MODE_TEST && 'serviceWorker' in navigator && location.protocol.starts
 /* Le bandeau « nouvelle version » : discret, au-dessus de la barre du bas,
    fermable. Styles portés par l'élément pour ne rien ajouter à `app.css`. */
 function montrerBandeauMaj(){
+  /* Un ajout en lot dure des heures : proposer « Recharger » par-dessus serait tendre
+     le bouton qui le coupe. Le bandeau attend la fin (SPEC-13 lot D1). */
+  if(typeof loRetenirMaj === 'function' && loRetenirMaj()) return;
   if(document.getElementById('majbandeau')) return;
   if(!document.body || document.body.classList.contains('booting')) return;
   const b = document.createElement('div');
